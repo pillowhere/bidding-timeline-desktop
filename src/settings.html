@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>标段时间轴 · 设置</title>
+<style>
+  :root {
+    --ink: #1f2430; --muted: #6b7280; --line: #e2e5ee;
+    --accent: #7c5cff; --accent-soft: #efeaff;
+    --font: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --open: #ec4899; --open-bg: #fce7f3;
+    --pub: #d97706; --pub-bg: #fef3c7;
+    --send: #dc2626; --send-bg: #fee2e2;
+    --done: #16a34a; --done-bg: #dcfce7;
+    --file: #0891b2; --file-bg: #cffafe;
+    --eval: #2563eb; --eval-bg: #dbeafe;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: var(--font); color: var(--ink);
+    background: #f7f8fb; -webkit-font-smoothing: antialiased;
+    font-size: 13px;
+  }
+  .topbar {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 18px; background: #fff; border-bottom: 1px solid var(--line);
+  }
+  .topbar h1 { margin: 0; font-size: 15px; font-weight: 800; letter-spacing: .3px; }
+  .topbar .sub { font-size: 11px; color: var(--muted); font-weight: 500; }
+  .topbar .spacer { flex: 1; }
+  .wrap { padding: 16px 18px 40px; display: flex; flex-direction: column; gap: 14px; }
+
+  .card {
+    background: #fff; border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 2px 10px rgba(31,36,48,.04); overflow: hidden;
+  }
+  .card > h2 {
+    margin: 0; padding: 12px 16px; font-size: 12px; font-weight: 800;
+    color: var(--accent); letter-spacing: .5px; background: #fbfaff;
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 7px;
+  }
+  .card > h2 svg { width: 15px; height: 15px; }
+  .card-body { padding: 14px 16px; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.6; margin: 0 0 10px; }
+
+  /* 事件筛选 chips */
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--muted);
+    background: #fff; border: 1px solid var(--line); border-radius: 999px;
+    padding: 6px 11px; cursor: pointer; transition: all .16s ease;
+  }
+  .chip:hover { border-color: var(--chip, var(--accent)); color: var(--chip, var(--accent)); }
+  .chip.active { color: var(--chip, var(--accent)); border-color: var(--chip, var(--accent)); background: var(--chip-bg, var(--accent-soft)); }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+  /* 开关行 */
+  .row { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid #f1f2f6; }
+  .row:last-child { border-bottom: 0; }
+  .row .label { flex: 1; }
+  .row .label b { display: block; font-size: 12.5px; font-weight: 700; }
+  .row .label span { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+  .toggle {
+    position: relative; width: 40px; height: 22px; flex: none;
+    border-radius: 999px; border: 0; background: #d7dae3; cursor: pointer; transition: background .18s ease;
+  }
+  .toggle::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+    border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2); transition: transform .18s ease;
+  }
+  .toggle.on { background: var(--accent); }
+  .toggle.on::after { transform: translateX(18px); }
+  select, input[type=number] {
+    font-family: var(--font); font-size: 12px; padding: 6px 9px;
+    border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: #fff;
+  }
+  select:focus, input:focus { outline: none; border-color: var(--accent); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button {
+    font-family: var(--font); font-size: 12px; font-weight: 600; padding: 6px 12px;
+    border: 0; background: #fff; color: var(--muted); cursor: pointer;
+  }
+  .seg button.active { background: var(--accent); color: #fff; }
+
+  /* 滑块 */
+  .slider-row { display: flex; align-items: center; gap: 10px; }
+  .slider-row input { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  .slider-row .val { width: 42px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--accent); }
+
+  /* 评标负责人 */
+  .owner-tools { display: flex; gap: 8px; margin-bottom: 8px; }
+  .owner-tools button, .mini-btn {
+    font-family: var(--font); font-size: 11px; font-weight: 600; padding: 4px 10px;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--muted); cursor: pointer;
+  }
+  .owner-tools button:hover, .mini-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .owner-list { max-height: 180px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: #fff; }
+  .owner-row { display: flex; align-items: center; gap: 9px; font-size: 12px; padding: 5px 4px; cursor: pointer; border-radius: 6px; }
+  .owner-row:hover { background: var(--accent-soft); }
+  .owner-row input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  /* 文字简化 */
+  .tabs { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+  .tab {
+    font-size: 11px; font-weight: 600; color: var(--muted); background: #f4f5f9;
+    border: 1px solid transparent; border-radius: 7px; padding: 5px 9px; cursor: pointer;
+  }
+  .tab.active { color: var(--accent); background: var(--accent-soft); border-color: var(--line); }
+  .tab .tab-del { font-size: 12px; color: #b7bdca; margin-left: 3px; }
+  .tab .tab-del:hover { color: var(--send); }
+  .rule { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+  .rule input { flex: 1; min-width: 0; font-family: var(--font); font-size: 11px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; }
+  .rule input:focus { outline: none; border-color: var(--accent); }
+  .rule .arrow { color: var(--accent); font-weight: 700; flex: none; }
+  .rule .del { flex: none; border: 0; background: #f4f5f9; border-radius: 7px; width: 26px; height: 26px; cursor: pointer; color: var(--muted); }
+  .rule .del:hover { background: #fee2e2; color: var(--send); }
+
+  .btn {
+    font-family: var(--font); font-size: 12px; font-weight: 700; border-radius: 8px;
+    padding: 8px 14px; cursor: pointer; border: 1px solid var(--line);
+  }
+  .btn.ghost { background: #fff; color: var(--muted); }
+  .btn.ghost:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn.primary:hover { background: #6b4ce8; }
+  .btn.danger { background: #fff; color: var(--send); border-color: #fecaca; }
+  .btn.danger:hover { background: #fee2e2; }
+  .actions { display: flex; flex-wrap: wrap; gap: 9px; }
+  .size-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .size-row label { width: 46px; flex: none; color: var(--muted); font-weight: 600; }
+  .size-row input { flex: 1; min-width: 0; font-family: var(--font); font-size: 13px; font-weight: 700; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); }
+  .size-row .unit { font-size: 11px; color: #9aa1b1; }
+  /* 数据来源 */
+  .src-field { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .src-field label { width: 46px; flex: none; color: var(--muted); font-weight: 600; }
+  .src-field input {
+    flex: 1; min-width: 0; font-family: var(--font); font-size: 12px; font-weight: 500;
+    padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink);
+  }
+  .src-field input:focus { outline: none; border-color: var(--accent); }
+  .src-pane { display: none; }
+  .src-pane.show { display: block; }
+  .src-status {
+    font-size: 11px; line-height: 1.6; color: var(--muted);
+    background: #f7f8fb; border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 10px; margin: 4px 0 10px; word-break: break-all;
+  }
+  .src-status.ok { color: var(--done); border-color: #bbf7d0; background: #f0fdf4; }
+  .src-status.err { color: var(--send); border-color: #fecaca; background: #fef2f2; }
+
+  /* 台账格式说明 */
+  .fmt-guide { margin-bottom: 14px; }
+  .fmt-note { font-size: 11px; color: var(--ink); line-height: 1.7; background: var(--accent-soft);
+    border: 1px solid #ded6ff; border-radius: 8px; padding: 9px 11px; margin-bottom: 9px; }
+  .fmt-note b { color: var(--accent); }
+  .fmt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .fmt-item { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; background: #fff; }
+  .fmt-t { font-size: 12px; font-weight: 800; color: var(--ink); margin-bottom: 4px; }
+  .fmt-d { font-size: 10.5px; color: var(--accent); font-weight: 600; margin-bottom: 5px; }
+  .fmt-c { font-size: 10.5px; color: var(--muted); line-height: 1.6; }
+  @media (max-width: 520px) { .fmt-grid { grid-template-columns: 1fr; } }
+
+  /* 双数据源区块 */
+  .src-block { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 12px; background: #fcfcfe; }
+  .src-block:last-child { margin-bottom: 0; }
+  .src-block-hd { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .src-block-hd h3 { margin: 0; font-size: 12px; font-weight: 800; color: var(--ink); }
+  .src-block-hd .badge { font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 10px; }
+  .badge.open { color: var(--open); background: var(--open-bg); }
+  .badge.eval { color: var(--eval); background: var(--eval-bg); }
+  .src-block-hd .desc { font-size: 10.5px; color: var(--muted); margin-left: auto; }
+  .fmt-guide.compact { margin-bottom: 12px; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+    background: rgba(31,36,48,.94); color: #fff; font-size: 12px; font-weight: 600;
+    padding: 10px 18px; border-radius: 999px; opacity: 0; pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease; z-index: 100; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>标段时间轴 · 设置</h1>
+    <span class="sub">改动即时生效</span>
+    <span class="spacer"></span>
+    <button class="mini-btn" id="closeBtn" title="关闭设置窗口">关闭</button>
+  </div>
+
+  <div class="wrap">
+    <!-- 事件筛选 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h6"/></svg>事件筛选</h2>
+      <div class="card-body">
+        <p class="hint">选择要显示的事件类型，可多选；「全部」= 不选即全显。</p>
+        <div class="chips" id="filterChips">
+          <button class="chip" data-filter="all"><span class="dot" style="background:var(--accent)"></span>全部</button>
+          <button class="chip" data-filter="开标" style="--chip:var(--open);--chip-bg:var(--open-bg)"><span class="dot" style="background:var(--open)"></span>开标</button>
+          <button class="chip" data-filter="候选人公示到期" style="--chip:var(--pub);--chip-bg:var(--pub-bg)"><span class="dot" style="background:var(--pub)"></span>公示到期</button>
+          <button class="chip" data-filter="中标通知书待发送" style="--chip:var(--send);--chip-bg:var(--send-bg)"><span class="dot" style="background:var(--send)"></span>待发送</button>
+          <button class="chip" data-filter="已完成" style="--chip:var(--done);--chip-bg:var(--done-bg)"><span class="dot" style="background:var(--done)"></span>已完成</button>
+          <button class="chip" data-filter="文件编制" style="--chip:var(--file);--chip-bg:var(--file-bg)"><span class="dot" style="background:var(--file)"></span>文件编制</button>
+          <button class="chip" data-filter="评标" style="--chip:var(--eval);--chip-bg:var(--eval-bg)"><span class="dot" style="background:var(--eval)"></span>评标</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 显示 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg>显示</h2>
+      <div class="card-body">
+        <div class="row">
+          <div class="label"><b>只显示有标记的日期</b><span>隐藏没有事件卡片的空白日期</span></div>
+          <button class="toggle" id="onlyLabeledToggle" data-key="onlyLabeled"></button>
+        </div>
+        <div class="row">
+          <div class="label"><b>时间轴位置</b><span>日期圆圈与卡片分列左右</span></div>
+          <div class="seg" id="axisSeg">
+            <button data-side="left">左</button><button data-side="right">右</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="label"><b>关联弧线</b><span>开标↔评标同名项目之间画箭头</span></div>
+          <button class="toggle" id="linkArcsToggle" data-key="linkArcs"></button>
+        </div>
+        <div class="row">
+          <div class="label"><b>递交家数</b><span>标段数字点击显示的信息</span></div>
+          <span class="sub" style="font-size:11px;color:var(--muted)">在时间轴上单击标段数字切换</span>
+        </div>
+        <div class="row">
+          <div class="label"><b>日期黑色模式</b><span>日期圈与字体固定黑色，不跟随卡片；周末/节假日显示红色</span></div>
+          <button class="toggle" id="dateMonoToggle" data-key="dateMono"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 外观 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v9l6 3"/></svg>外观</h2>
+      <div class="card-body">
+        <div class="row" style="border-bottom:0">
+          <div class="label" style="flex:none;width:90px"><b>背景透明</b><span>卡片始终不透明</span></div>
+          <div class="slider-row" style="flex:1">
+            <input type="range" id="opacitySlider" min="0" max="100" value="10">
+            <span class="val" id="opacityVal">10%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 预警 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>标段不足预警</h2>
+      <div class="card-body">
+        <p class="hint">距购买/投标截止不超过该天数、且家数不足 3 家时，标段数字变红并显示清单。默认 2 天。</p>
+        <div class="slider-row">
+          <input type="range" id="warnSlider" min="0.5" max="30" step="0.5" value="2">
+          <span class="val" id="warnVal">2天</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 评标负责人 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>评标负责人</h2>
+      <div class="card-body">
+        <p class="hint">只看勾选负责人负责的评标；默认显示全部负责人。评标固定只显示今天及以后。</p>
+        <div class="owner-tools">
+          <button id="ownerAll">全选</button><button id="ownerNone">清空</button>
+        </div>
+        <div class="owner-list" id="ownerList"></div>
+      </div>
+    </div>
+
+    <!-- 文字简化 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h7"/></svg>文字简化</h2>
+      <div class="card-body">
+        <p class="hint">按规则替换卡片显示文字，不改原始数据（原文可悬停复制）。「查找」填原文，「替换为」留空即删除。</p>
+        <div class="tabs" id="simpTabs"></div>
+        <div id="simpRules"></div>
+        <div style="margin-top:8px;display:flex;gap:8px">
+          <button class="mini-btn" id="simpAddTab">+ 新建分组</button>
+          <button class="mini-btn" id="simpAddRule">+ 添加规则</button>
+          <button class="mini-btn" id="simpReset">恢复默认</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 窗口尺寸 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>悬浮窗尺寸</h2>
+      <div class="card-body">
+        <div class="size-row"><label>宽度</label><input type="number" id="sizeW" min="300" max="900" step="10"><span class="unit">px</span></div>
+        <div class="size-row"><label>高度</label><input type="number" id="sizeH" min="420" max="1400" step="10"><span class="unit">px</span></div>
+        <p class="hint">范围：宽 300–900，高 420–1400。超出自动收敛。</p>
+        <div class="actions">
+          <button class="btn primary" id="sizeApply">应用尺寸</button>
+          <button class="btn ghost" id="sizeReset">默认 360×620</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 数据来源 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg>数据来源</h2>
+      <div class="card-body">
+        <div class="fmt-guide compact">
+          <div class="fmt-note">数据来源分 <b>开标源</b> 和 <b>评标源</b> 两个独立入口，各自支持 <b>本地文件</b> 或 <b>网络链接</b>。程序按表头<b>自动识别</b>格式，无需手动选择；编码 UTF-8 / GBK 均可。</div>
+          <div class="fmt-grid">
+            <div class="fmt-item">
+              <div class="fmt-t">格式 A · 旧台账</div>
+              <div class="fmt-d">14 列 · UTF-8 · 横杠日期 2026-12-16</div>
+              <div class="fmt-c">关键列：所属项目 / 中标候选人公示时间 / 确定成交供应商时间 / 中标通知书发送时间</div>
+            </div>
+            <div class="fmt-item">
+              <div class="fmt-t">格式 B · 新全量数据</div>
+              <div class="fmt-d">71 列 · GBK/UTF-8 · 斜杠日期 2026/12/16</div>
+              <div class="fmt-c">关键列：项目名称 / 开标时间 / 评标开始时间 / 公示结束时间 / 中标通知书发送时间</div>
+            </div>
+            <div class="fmt-item" style="grid-column:1/-1">
+              <div class="fmt-t">格式 P · 开评标计划表（腾讯文档）</div>
+              <div class="fmt-d">表头在第 2 行 · 多个按周分 sheet · 可含换行</div>
+              <div class="fmt-c">关键列：序号 / 项目负责人 / 项目名称 / 开标日期 / 评标日期 / 评标室。自动跳过 sheet 名行与重复表头。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 开标源 -->
+        <div class="src-block">
+          <div class="src-block-hd">
+            <h3>开标源</h3><span class="badge open">开标 / 公示 / 待发送 / 文件编制</span>
+            <span class="desc">生成台账类卡片</span>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <div class="seg" id="sourceSeg">
+              <button data-mode="local">本地文件</button>
+              <button data-mode="url">网络链接</button>
+            </div>
+          </div>
+          <div class="src-pane" id="srcPaneLocal">
+            <div class="src-field">
+              <label>路径</label>
+              <input type="text" id="sourceLocalPath" placeholder="选择或输入 CSV 文件绝对路径">
+              <button class="btn ghost" id="sourcePickBtn">浏览…</button>
+            </div>
+            <p class="hint">支持格式 A / B。留空则使用内置 data/ledger.csv。</p>
+          </div>
+          <div class="src-pane" id="srcPaneUrl">
+            <div class="src-field">
+              <label>链接</label>
+              <input type="text" id="sourceUrl" placeholder="https://docs.qq.com/sheet/… 或 CSV 直链">
+            </div>
+            <p class="hint">支持腾讯文档表格链接（前三个 sheet）和 CSV 直链。</p>
+          </div>
+          <div class="src-status" id="sourceStatus">当前来源：加载中…</div>
+          <div class="actions">
+            <button class="btn primary" id="sourceApplyBtn">保存开标源</button>
+            <button class="btn ghost" id="sourceTestBtn">测试读取</button>
+            <button class="btn ghost" id="sourceResetBtn">恢复默认</button>
+          </div>
+        </div>
+
+        <!-- 评标源 -->
+        <div class="src-block">
+          <div class="src-block-hd">
+            <h3>评标源</h3><span class="badge eval">评标卡片</span>
+            <span class="desc">留空则回退内置评标数据</span>
+          </div>
+          <div class="row" style="margin-bottom:10px">
+            <div class="seg" id="evalSourceSeg">
+              <button data-mode="local">本地文件</button>
+              <button data-mode="url">网络链接</button>
+            </div>
+          </div>
+          <div class="src-pane" id="evalSrcPaneLocal">
+            <div class="src-field">
+              <label>路径</label>
+              <input type="text" id="evalSourceLocalPath" placeholder="评标 CSV 绝对路径（如全量数据 71 列）">
+              <button class="btn ghost" id="evalSourcePickBtn">浏览…</button>
+            </div>
+            <p class="hint">支持格式 B（全量数据，取评标开始时间）或计划表 CSV。留空回退内置评标链路。</p>
+          </div>
+          <div class="src-pane" id="evalSrcPaneUrl">
+            <div class="src-field">
+              <label>链接</label>
+              <input type="text" id="evalSourceUrl" placeholder="腾讯文档开评标计划表链接 或 CSV 直链">
+            </div>
+            <p class="hint">腾讯文档自动读取前三个 sheet，按表头识别评标日期/评标室/负责人。</p>
+          </div>
+          <div class="src-status" id="evalSourceStatus">当前评标源：加载中…</div>
+          <div class="actions">
+            <button class="btn primary" id="evalSourceApplyBtn">保存评标源</button>
+            <button class="btn ghost" id="evalSourceTestBtn">测试读取</button>
+            <button class="btn ghost" id="evalSourceResetBtn">清空评标源</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 在线更新 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>在线更新</h2>
+      <div class="card-body">
+        <p class="hint" style="margin:0 0 12px">通过 GitHub Releases 检查并下载新版本。更新源已内置，无需填写任何地址，点「检查更新」即可。</p>
+        <div class="row" style="margin-bottom:10px">
+          <div class="label"><b>启动时自动检查</b><span>打开程序 8 秒后静默检查一次</span></div>
+          <button class="toggle" id="updateAutoCheck" data-key="updateAutoCheck"></button>
+        </div>
+        <div class="src-status" id="updateStatus">当前版本：— · 检查中</div>
+        <div class="actions">
+          <button class="btn ghost" id="updateCheckBtn">检查更新</button>
+          <button class="btn ghost" id="updateDownloadBtn" style="display:none">下载更新</button>
+          <button class="btn primary" id="updateInstallBtn" style="display:none">安装并重启</button>
+        </div>
+        <div id="updateProgressWrap" style="display:none;margin-top:10px">
+          <div class="hint" id="updateProgressText">下载中 0%</div>
+          <progress id="updateProgress" max="100" value="0" style="width:100%"></progress>
+        </div>
+      </div>
+    </div>
+
+    <!-- 窗口与数据 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>窗口与数据</h2>
+      <div class="card-body">
+        <div class="row">
+          <div class="label"><b>鼠标穿透</b><span>鼠标事件透传给下层程序；取消请从托盘图标</span></div>
+          <button class="toggle" id="passthroughToggle" data-key="passthrough"></button>
+        </div>
+        <div class="row">
+          <div class="label"><b>窗口置顶</b><span>开启后始终显示在最前</span></div>
+          <button class="toggle" id="onTopToggle" data-key="onTop"></button>
+        </div>
+        <div class="row">
+          <div class="label"><b>开机启动</b><span>登录 Windows 时自动运行本程序</span></div>
+          <button class="toggle" id="loginItemToggle" data-key="loginItem"></button>
+        </div>
+        <div class="actions" style="margin-top:12px">
+          <button class="btn primary" id="refreshBtn">刷新数据（含评标）</button>
+          <button class="btn ghost" id="visibilityBtn">隐藏悬浮窗</button>
+          <button class="btn danger" id="quitBtn">退出程序</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <script src="settings.js"></script>
+</body>
+</html>

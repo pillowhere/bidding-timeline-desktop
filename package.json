@@ -1,0 +1,72 @@
+{
+  "name": "bidding-timeline-desktop",
+  "version": "2.0.0",
+  "description": "桌面悬浮时间轴",
+  "main": "main.js",
+  "scripts": {
+    "start": "node scripts/launch.js",
+    "dev": "node scripts/launch.js --dev",
+    "dist": "electron-builder --win --x64",
+    "dist:nsis": "electron-builder --win --x64 --nsis",
+    "dist:portable": "electron-builder --win --x64 --portable",
+    "release": "node scripts/release.js"
+  },
+  "author": "WorkBuddy",
+  "license": "MIT",
+  "build": {
+    "appId": "com.workbuddy.biddingtimeline",
+    "productName": "标段时间轴",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "assets/icon.png",
+      "data/**/*",
+      "!data/.github.json",
+      "!data/.github.example.json",
+      "!data/evaluation-source.json",
+      "!data/*.old.csv",
+      "scripts/**/*",
+      "package.json"
+    ],
+    "publish": {
+      "provider": "github",
+      "owner": "pillowhere",
+      "repo": "bidding-timeline-desktop",
+      "releaseType": "release"
+    },
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "artifactName": "bidding-timeline-${version}-${arch}.${ext}",
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "标段时间轴",
+      "artifactName": "bidding-timeline-Setup-${version}-${arch}.${ext}"
+    },
+    "asar": true
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "nodemailer": "^10.6.8"
+  }
+}

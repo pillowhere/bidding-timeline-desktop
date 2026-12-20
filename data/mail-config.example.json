@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "smtpHost": "smtp.qq.com",
+  "smtpPort": 465,
+  "secure": true,
+  "user": "你的发件邮箱@qq.com",
+  "pass": "你的邮箱专用授权码（不是登录密码）",
+  "to": ["收件邮箱@example.com"],
+  "triggerOn": ["local"],
+  "dedupMode": "file-stat",
+  "timeoutMs": 20000
+}

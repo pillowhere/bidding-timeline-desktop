@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>标段时间轴 · 桌面悬浮</title>
+<style>
+  :root {
+    --ink: #1f2430; --muted: #6b7280; --line: #e2e5ee;
+    --paper: rgba(247,248,251,.72); --card: #ffffff;
+    --accent: #7c5cff; --accent-soft: #efeaff;
+    --radius: 12px; --font: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --open: #ec4899; --open-bg: #fce7f3;
+    --pub: #d97706;  --pub-bg: #fef3c7;
+    --send: #dc2626; --send-bg: #fee2e2;
+    --done: #16a34a; --done-bg: #dcfce7;
+    --file: #0891b2; --file-bg: #cffafe;
+    --eval: #2563eb; --eval-bg: #dbeafe;
+    --shadow: 0 4px 20px rgba(31,36,48,.06);
+    --shadow-hover: 0 10px 28px rgba(31,36,48,.10);
+    --bg-opacity: 0.1; /* 仅背景层透明度（默认10%，右键菜单可调）；卡片/文字始终不透明 */
+    --node-col: 44px; /* 轴线圆圈列宽 */
+    --axis-x: 22px;   /* 轴线位置 = 圆圈列中心 */
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; font-family: var(--font); color: var(--ink);
+    background: transparent;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    border-radius: 12px;
+    user-select: none; -webkit-user-select: none; /* 移除拖选文字复制，仅保留单击复制 */
+  }
+  input, textarea { user-select: text; -webkit-user-select: text; } /* 输入框仍可编辑选中 */
+  /* 毛玻璃背景层：透明度由 --bg-opacity 控制，卡片/文字不受影响 */
+  .glass {
+    position: fixed; inset: 0; z-index: -1;
+    background: linear-gradient(150deg, rgba(255,255,255,.96), rgba(244,240,255,.88));
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+    border-radius: 12px;
+    opacity: var(--bg-opacity);
+    /* 拖动时用纯色替代模糊，避免每帧重采样背景造成卡顿 */
+    transition: backdrop-filter .001s;
+  }
+  /* 拖动窗口期间关闭毛玻璃：透明窗 + backdrop-filter 是拖动卡顿的主因 */
+  body.dragging .glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: linear-gradient(150deg, rgba(255,255,255,.97), rgba(244,240,255,.92));
+  }
+
+  /* ===== 悬浮把手按钮：最左边缘上下居中，左键拖动窗口，双击打开设置 ===== */
+  .handle {
+    position: fixed; top: 50%; left: 0; transform: translateY(-50%);
+    width: 18px; height: 58px; border-radius: 0 999px 999px 0;
+    border: 1px solid rgba(124,92,255,.28); border-left: 0;
+    background: linear-gradient(180deg, #8b6cff, #6b4ce8);
+    color: #fff; cursor: grab;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 4px 14px rgba(124,92,255,.35);
+    z-index: 50; transition: box-shadow .16s ease, transform .16s ease;
+    -webkit-app-region: no-drag;
+  }
+  .handle:hover { box-shadow: 0 6px 20px rgba(124,92,255,.5); transform: translateY(-50%) translateX(1px); }
+  .handle:active { cursor: grabbing; }
+  .handle svg { width: 20px; height: 20px; pointer-events: none; }
+  .handle .grip { display: flex; flex-direction: column; gap: 3px; }
+  .handle .grip i { width: 3px; height: 3px; border-radius: 50%; background: #fff; display: block; }
+
+  /* ===== 右下角拉伸手柄：拖动调整窗口尺寸 ===== */
+  .resize-handle {
+    position: fixed; right: 0; bottom: 0; width: 24px; height: 24px;
+    cursor: nwse-resize; z-index: 60; border: 0; background: transparent;
+    display: flex; align-items: flex-end; justify-content: flex-end; padding: 0 4px 4px 0;
+    -webkit-app-region: no-drag;
+    opacity: .45; transition: opacity .16s ease;
+  }
+  .resize-handle:hover { opacity: 1; }
+  .resize-handle svg { width: 15px; height: 15px; color: var(--accent); }
+  body.resizing .resize-handle { opacity: 1; }
+
+  /* ===== 右键菜单 ===== */
+  .ctx-menu {
+    position: fixed; z-index: 200; min-width: 210px; max-width: 280px;
+    background: rgba(255,255,255,.97);
+    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    backdrop-filter: blur(16px) saturate(1.4);
+    border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 16px 44px rgba(31,36,48,.22), 0 2px 8px rgba(31,36,48,.08);
+    padding: 8px; display: none;
+    animation: pop .14s ease-out;
+  }
+  .ctx-menu.show { display: block; }
+  @keyframes pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+  .ctx-label { font-size: 10px; font-weight: 700; color: #9aa1b1; letter-spacing: 1px; padding: 6px 8px 7px; }
+  .ctx-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 4px 4px; }
+  .ctx-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: var(--font); font-size: 11px; font-weight: 600; color: var(--muted);
+    background: #fff; border: 1px solid var(--line);
+    border-radius: 999px; padding: 5px 9px; cursor: pointer;
+    transition: all .16s ease;
+  }
+  .ctx-chip:hover { border-color: var(--chip, var(--accent)); color: var(--chip, var(--accent)); }
+  .ctx-chip.active {
+    color: var(--chip, var(--accent)); border-color: var(--chip, var(--accent));
+    background: var(--chip-bg, var(--accent-soft));
+  }
+  .ctx-chip .chip-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+  .chip-dot.l-open { background: var(--open); } .chip-dot.l-pub { background: var(--pub); }
+  .chip-dot.l-send { background: var(--send); } .chip-dot.l-done { background: var(--done); }
+  .chip-dot.l-file { background: var(--file); }
+  .chip-dot.l-eval { background: var(--eval); }
+  .chip-dot.l-all { background: var(--accent); }
+  .ctx-sep { height: 1px; background: var(--line); margin: 6px 4px; }
+  .ctx-row {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    font-family: var(--font); font-size: 12px; font-weight: 600; color: var(--ink);
+    background: transparent; border: 0; border-radius: 8px;
+    padding: 8px 10px; cursor: pointer; text-align: left;
+    transition: background .14s ease, color .14s ease;
+  }
+  .ctx-row:hover { background: var(--accent-soft); color: var(--accent); }
+  .ctx-row.danger:hover { background: #fee2e2; color: var(--send); }
+  .ctx-row svg { width: 14px; height: 14px; flex: none; opacity: .75; }
+  .ctx-row .val { margin-left: auto; font-size: 10px; font-weight: 700; color: var(--muted); background: #f4f5f9; border-radius: 999px; padding: 2px 7px; }
+  .ctx-slider { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12px; font-weight: 600; color: var(--ink); }
+  .ctx-slider input { flex: 1; accent-color: var(--accent); cursor: pointer; }
+
+  /* ===== 可复制的悬停全文浮层 ===== */
+  .full-tip {
+    position: fixed; z-index: 400; display: none; max-width: 300px;
+    background: rgba(31,36,48,.96); color: #fff; font-size: 11px; line-height: 1.6;
+    padding: 9px 11px; border-radius: 9px; box-shadow: 0 10px 28px rgba(31,36,48,.3);
+    user-select: none; -webkit-user-select: none; cursor: default; word-break: break-all;
+    white-space: pre-wrap; /* 标段清单支持多行 */
+    pointer-events: auto;
+  }
+  .full-tip.show { display: block; }
+
+  /* ===== 文字简化设置面板（多 tab） ===== */
+  .settings-panel {
+    position: fixed; z-index: 300; display: none;
+    left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - 40px);
+    background: rgba(255,255,255,.99); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 20px 60px rgba(31,36,48,.32); overflow: hidden;
+    font-family: var(--font); user-select: text; -webkit-user-select: text;
+  }
+  .settings-panel.show { display: flex; flex-direction: column; }
+  .sp-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
+  .sp-head h3 { margin: 0; font-size: 14px; font-weight: 800; color: var(--ink); white-space: nowrap; flex: none; }
+  .sp-head .sp-sub { font-size: 10px; color: var(--muted); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sp-close { margin-left: auto; border: 0; background: #f4f5f9; border-radius: 8px; width: 26px; height: 26px; cursor: pointer; font-size: 15px; color: var(--muted); line-height: 1; }
+  .sp-close:hover { background: #fee2e2; color: var(--send); }
+  .sp-tabs { display: flex; align-items: center; gap: 4px; padding: 8px 12px 0; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  .sp-tab { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--muted); background: #f4f5f9; border: 1px solid transparent; border-radius: 8px 8px 0 0; padding: 6px 9px; cursor: pointer; }
+  .sp-tab.active { color: var(--accent); background: var(--accent-soft); border-color: var(--line); border-bottom-color: var(--accent-soft); }
+  .sp-tab .sp-tab-del { font-size: 12px; color: #b7bdca; margin-left: 2px; cursor: pointer; }
+  .sp-tab .sp-tab-del:hover { color: var(--send); }
+  .sp-addtab { font-size: 11px; font-weight: 700; color: var(--accent); background: transparent; border: 1px dashed #c9bfff; border-radius: 8px; padding: 5px 9px; cursor: pointer; margin-bottom: 4px; }
+  .sp-addtab:hover { background: var(--accent-soft); }
+  .sp-body { padding: 12px 16px; overflow-y: auto; flex: 1; }
+  .sp-tip { font-size: 10px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
+  .sp-rule { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+  .sp-rule input { flex: 1; min-width: 0; font-family: var(--font); font-size: 11px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; }
+  .sp-rule input:focus { outline: none; border-color: var(--accent); }
+  .sp-rule .sp-arrow { color: var(--accent); font-weight: 700; flex: none; }
+  .sp-rule .sp-del { flex: none; border: 0; background: #f4f5f9; border-radius: 7px; width: 28px; height: 28px; cursor: pointer; color: var(--muted); }
+  .sp-rule .sp-del:hover { background: #fee2e2; color: var(--send); }
+  .sp-empty { font-size: 11px; color: #9aa1b1; text-align: center; padding: 18px 0; }
+  .sp-addrule { font-size: 11px; font-weight: 700; color: var(--accent); background: var(--accent-soft); border: 0; border-radius: 8px; padding: 7px 12px; cursor: pointer; margin-top: 4px; }
+  .sp-addrule:hover { background: #e3dbff; }
+  .sp-foot { display: flex; align-items: center; gap: 8px; padding: 11px 16px; border-top: 1px solid var(--line); }
+  .sp-btn { font-family: var(--font); font-size: 11px; font-weight: 700; border-radius: 8px; padding: 8px 14px; cursor: pointer; border: 1px solid var(--line); }
+  .sp-btn.ghost { background: #fff; color: var(--muted); }
+  .sp-btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); margin-left: auto; }
+  .sp-btn.primary:hover { background: #6b4ce8; }
+
+  /* ===== 自定义窗口尺寸面板（右键菜单） ===== */
+  .size-panel { width: min(340px, calc(100vw - 24px)); }
+  .size-body { padding: 14px 16px 6px; }
+  .size-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12px; font-weight: 600; color: var(--ink); }
+  .size-row label { width: 44px; flex: none; color: var(--muted); }
+  .size-row input { flex: 1; min-width: 0; font-family: var(--font); font-size: 13px; font-weight: 700; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: #fff; }
+  .size-row input:focus { outline: none; border-color: var(--accent); }
+  .size-row .unit { font-size: 11px; color: #9aa1b1; }
+  .size-tip { font-size: 10px; color: var(--muted); line-height: 1.6; padding: 2px 0 8px; }
+  /* 评标负责人筛选面板 */
+  .eval-owner-tools { display: flex; gap: 8px; margin-bottom: 6px; }
+  .eval-owner-tools button { font-family: var(--font); font-size: 11px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--muted); cursor: pointer; }
+  .eval-owner-tools button:hover { border-color: var(--accent); color: var(--accent); }
+  .eval-owner-list { max-height: 190px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-bottom: 8px; background: #fff; }
+  .eval-owner-row { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--ink); padding: 5px 4px; cursor: pointer; border-radius: 6px; }
+  .eval-owner-row:hover { background: var(--accent-soft); }
+  .eval-owner-row input { accent-color: var(--accent); width: 15px; height: 15px; }
+
+  /* 页面用 flex 让时间轴视窗吃掉窗口剩余高度：窗口拉长时时间轴同步拉长 */
+  .page { height: 100%; overflow: hidden; padding: 52px 12px 12px; display: flex; flex-direction: column; }
+
+  /* ===== 时间轴：左侧不再有日期列，日期直接写在轴线的空心圆圈里 ===== */
+  .timeline { position: relative; }
+  /* 时间轴主线：不参与背景透明。白色描边衬底保证背景全透明时在任何桌面都清晰可见 */
+  .timeline::before {
+    content: ""; position: absolute; top: 6px; bottom: 6px; left: var(--axis-x);
+    width: 2px; border-radius: 2px;
+    background: linear-gradient(to bottom, transparent, #cfd4e0 3%, #cfd4e0 97%, transparent);
+    box-shadow: 0 0 0 1.5px rgba(255,255,255,.92);
+  }
+  /* 开标↔评标同名项目关联弧线覆盖层（不参与背景透明、不拦截鼠标） */
+  .link-arc-layer { position: absolute; top: 0; left: 0; z-index: 2; pointer-events: none; overflow: visible; }
+  .link-arc { fill: none; stroke: #7c3aed; stroke-width: 1.8; stroke-dasharray: 5 4; opacity: .78; filter: drop-shadow(0 0 1px rgba(255,255,255,.9)); }
+  .item { display: grid; grid-template-columns: var(--node-col) 1fr; align-items: start; margin-bottom: 12px; }
+  .item.filtered-out, .card-wrap.filtered-out { display: none; }
+  /* 月份分隔标签：跨整行，明确年月 */
+  .month-sep { grid-column: 1 / -1; font-size: 11px; font-weight: 700; color: #fff; background: linear-gradient(90deg, #b9a8ff, #d9cfff); border-radius: 6px; padding: 3px 10px; margin: 2px 0 8px; display: inline-block; letter-spacing: .5px; box-shadow: 0 2px 8px rgba(124,92,255,.18); }
+  /* 节假日徽章：休=红色（放假日），班=橙色（调休上班）。事件卡放在标签内，空白日放在圆圈右侧 */
+  .holi-tag { font-size: 10px; font-weight: 700; line-height: 1; border-radius: 5px; padding: 3px 5px; margin-left: 2px; cursor: help; flex: none; }
+  .holi-tag.off { color: #fff; background: #ef4444; box-shadow: 0 2px 6px rgba(239,68,68,.32); }
+  .holi-tag.work { color: #fff; background: #f59e0b; box-shadow: 0 2px 6px rgba(245,158,11,.3); }
+  /* 空白日（无卡片）：弱化显示，压缩间距让连续日期轴更紧凑 */
+  .item.blank { margin-bottom: 2px; }
+  /* 远端空白日的圆圈按离最近项目的距离渐隐（--far-op 由 renderer 计算） */
+  .item.blank .node { opacity: var(--far-op, 1); transition: opacity .2s ease; }
+  .item.blank .node { padding-top: 2px; }
+  .item.blank .dot { width: 30px; height: 30px; border-color: #d4d8e2; color: #9aa1b1; font-size: 11px; }
+  .blank-meta { display: flex; align-items: center; min-height: 30px; padding-left: 4px; }
+  .node { display: flex; justify-content: center; padding-top: 8px; }
+  .dot { width: 34px; height: 34px; border-radius: 50%; background: var(--card); border: 2px solid #b8bdca; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; position: relative; z-index: 1; box-shadow: 0 0 0 4px var(--paper); flex: none; }
+  .item[data-kind="开标"] .dot { border-color: var(--open); color: var(--open); }
+  .item[data-kind="候选人公示到期"] .dot { border-color: var(--pub); color: var(--pub); }
+  .item[data-kind="中标通知书待发送"] .dot { border-color: var(--send); color: var(--send); }
+  .item[data-kind="已完成"] .dot { border-color: var(--done); color: var(--done); }
+  .item[data-kind="文件编制"] .dot { border-color: var(--file); color: var(--file); }
+  .item[data-kind="评标"] .dot { border-color: var(--eval); color: var(--eval); }
+  .content { padding-left: 10px; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+
+  .card-wrap { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+  .card-wrap::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--kind, var(--line)); z-index: 1; }
+  .card-wrap[data-kind="开标"] { --kind: var(--open); --kind-bg: var(--open-bg); }
+  .card-wrap[data-kind="候选人公示到期"] { --kind: var(--pub); --kind-bg: var(--pub-bg); }
+  .card-wrap[data-kind="中标通知书待发送"] { --kind: var(--send); --kind-bg: var(--send-bg); }
+  .card-wrap[data-kind="已完成"] { --kind: var(--done); --kind-bg: var(--done-bg); }
+  .card-wrap[data-kind="文件编制"] { --kind: var(--file); --kind-bg: var(--file-bg); }
+  .card-wrap[data-kind="评标"] { --kind: var(--eval); --kind-bg: var(--eval-bg); }
+  .card-wrap:hover { border-color: var(--kind, var(--accent)); box-shadow: var(--shadow-hover); transform: translateY(-1px); }
+  .card { width: 100%; display: flex; align-items: center; gap: 6px; text-align: left; font: inherit; color: var(--ink); background: transparent; border: 0; padding: 10px 6px 10px 13px; cursor: pointer; }
+  .card:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .card-icon { flex: none; width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: var(--kind-bg, var(--accent-soft)); color: var(--kind, var(--accent)); }
+  .card-icon svg { width: 15px; height: 15px; }
+  .card-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; letter-spacing: .1px; }
+  .card-title[data-kind="开标"] { color: var(--open); } .card-title[data-kind="候选人公示到期"] { color: var(--pub); }
+  .card-title[data-kind="中标通知书待发送"] { color: var(--send); } .card-title[data-kind="已完成"] { color: var(--done); }
+  .card-title[data-kind="文件编制"] { color: var(--file); }
+  .card-title[data-kind="评标"] { color: var(--eval); }
+  .count { flex: none; font-size: 9px; color: var(--muted); font-weight: 600; background: #f4f5f9; border-radius: 999px; padding: 4px 5px; white-space: nowrap; }
+  /* 标签数字后面显示周几（替代原展开箭头图标） */
+  .card-dow { flex: none; font-size: 10px; font-weight: 700; color: var(--kind, var(--muted)); background: var(--kind-bg, #f4f5f9); border-radius: 999px; padding: 3px 6px; white-space: nowrap; }
+  .card .holi-tag { margin-left: 0; }
+
+  .detail { max-height: 0; opacity: 0; overflow: hidden; transition: max-height .3s ease, opacity .2s ease; border-top: 1px solid transparent; }
+  .card-wrap.open .detail { max-height: 900px; opacity: 1; border-top-color: var(--line); }
+  .detail-inner { padding: 12px 13px 13px; background: linear-gradient(180deg, #fcfbff, #faf9ff); }
+  .proj-block { margin-bottom: 10px; } .proj-block:last-child { margin-bottom: 0; }
+  .proj-line { display: flex; align-items: baseline; gap: 8px; flex-wrap: nowrap; line-height: 1.5; margin-bottom: 3px; }
+  .proj-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: help; }
+  /* 悬停展开：被省略号截断的项目名在悬停时完整换行显示 */
+  .proj-name:hover { white-space: normal; overflow: visible; text-overflow: clip; }
+  .proj-name::before { content: "▸"; color: var(--accent); margin-right: 5px; }
+  .lot-count { flex: none; font-size: 10px; font-weight: 700; color: var(--accent); background: var(--accent-soft); border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
+  /* 标段不足预警：临近截止48小时内购买/投标不足3家 → 红色警示 */
+  .lot-count.warn { color: #fff; background: #ef4444; box-shadow: 0 2px 6px rgba(239,68,68,.3); cursor: help; }
+  .proj-time { font-size: 10px; color: var(--done); margin-top: 2px; padding-left: 12px; }
+  .meta-line { font-size: 11px; color: var(--muted); margin-bottom: 8px; display: flex; gap: 6px; }
+  .meta-line b { color: var(--ink); font-weight: 600; }
+  .meta-line.send b { color: var(--send); } .meta-line.done b { color: var(--done); }
+  /* 采购联系人信息：单击复制，文本可选中 */
+  .contact-line { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; padding-left: 12px; }
+  .copy-item { font-size: 11px; color: var(--muted); cursor: pointer; user-select: text; padding: 2px 7px; border: 1px dashed #d3d7e2; border-radius: 6px; background: #fff; transition: background .15s, border-color .15s; }
+  .copy-item b { color: var(--ink); font-weight: 700; }
+  .copy-item:hover { background: var(--accent-soft); border-color: var(--accent); }
+  .copy-item:hover b { color: var(--accent); }
+  /* 项目名同样用负责人那种虚线框样式，单击复制项目全称 */
+  .proj-name.copy-item { display: block; flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--ink); background: #fff; border: 1px dashed #d3d7e2; border-radius: 6px; padding: 3px 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  .proj-name.copy-item:hover { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .proj-name.copy-item:hover::before { color: var(--accent); }
+  /* 评标卡片条目：项目名 / 评标日期 / 评标室 / 负责人 */
+  .eval-item { margin-bottom: 10px; padding-bottom: 9px; border-bottom: 1px dashed var(--line); }
+  .eval-item:last-child { margin-bottom: 0; padding-bottom: 0; border-bottom: none; }
+  .eval-proj { font-size: 12px; font-weight: 600; color: var(--ink); line-height: 1.5; cursor: pointer; padding: 3px 7px; border: 1px dashed #d3d7e2; border-radius: 6px; background: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .eval-proj:hover { background: var(--eval-bg); border-color: var(--eval); color: var(--eval); }
+  .eval-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; padding-left: 2px; font-size: 11px; color: var(--muted); }
+  .eval-meta span { padding: 2px 6px; border-radius: 6px; background: #fff; border: 1px solid var(--line); }
+  .eval-meta b { color: var(--ink); font-weight: 700; }
+  .eval-meta .eval-date b { color: var(--eval); }
+  .eval-meta .eval-owner b { color: var(--accent); }
+
+  .item.today .dot { width: 38px; height: 38px; background: var(--card); border-color: var(--accent); color: var(--accent); font-size: 14px; box-shadow: 0 0 0 6px var(--accent-soft), 0 2px 8px rgba(124,92,255,.35); }
+
+  /* ===== 日期黑色模式：圆圈边框+字体固定黑色，不跟随事件卡片色；周末/节假日日期红色 ===== */
+  body.date-mono .item .dot,
+  body.date-mono .item.blank .dot { border-color: #111418 !important; color: #111418 !important; }
+  body.date-mono .item.is-holiday .dot { border-color: #dc2626 !important; color: #dc2626 !important; }
+  /* 今天圆圈也统一黑色；今天是周末/节假日则为红色 */
+  body.date-mono .item.today .dot { border-color: #111418 !important; color: #111418 !important; }
+  body.date-mono .item.today.is-holiday .dot { border-color: #dc2626 !important; color: #dc2626 !important; }
+  /* 连续日期轴的刻度日期同样适配 */
+  body.date-mono .tick .tick-day { color: #111418 !important; }
+  body.date-mono .tick.is-holiday .tick-day { color: #dc2626 !important; }
+
+  .today-box { position: relative; padding: 10px 12px; border: 1px solid #d9ceff; background: linear-gradient(100deg, var(--accent-soft) 0%, #f6f2ff 55%, #fbfaff 100%); border-radius: var(--radius); display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--accent); font-weight: 600; box-shadow: 0 4px 16px rgba(124,92,255,.10); }
+  .today-box::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; border-radius: var(--radius) 0 0 var(--radius); background: var(--accent); }
+  .today-badge { font-size: 10px; font-weight: 700; letter-spacing: .5px; color: #fff; background: var(--accent); border-radius: 999px; padding: 3px 8px; box-shadow: 0 2px 6px rgba(124,92,255,.3); }
+  /* 今天是节假日时，标记直接跟在「今天」徽章后，不再出现在日期列 */
+  .today-box .holi-tag { margin-left: 0; }
+  .today-date { white-space: nowrap; }
+
+  .tick { position: absolute; left: 0; width: 100%; height: 0; pointer-events: none; }
+  .tick .tick-day { position: absolute; left: 0; width: var(--node-col); text-align: center; transform: translateY(-50%); font-size: 11px; color: #b7bdca; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tick .tick-dow { margin-right: 4px; color: #9aa1b1; }
+  .tick .tick-holi { font-weight: 700; border-radius: 3px; padding: 1px 3px; margin-right: 4px; }
+  .tick .tick-holi.off { color: #ef4444; background: #fee2e2; }
+  .tick .tick-holi.work { color: #d97706; background: #fef3c7; }
+  .tick .tick-month { color: #7c5cff; font-weight: 700; margin-right: 4px; }
+  .tick .tick-dot { position: absolute; left: var(--axis-x); transform: translate(-50%, -50%); width: 6px; height: 6px; border-radius: 50%; background: #fff; border: 2px solid #cfd4e0; box-shadow: 0 0 0 1px rgba(255,255,255,.92); }
+
+  /* ===== 时间轴镜像布局：轴线/日期圆圈在右，卡片在左（右键「时间轴位置」切换） ===== */
+  body.axis-right .item { direction: rtl; }
+  body.axis-right .item > .content,
+  body.axis-right .item > .node,
+  body.axis-right .item > .month-sep { direction: ltr; }
+  body.axis-right .timeline::before { left: auto; right: var(--axis-x); }
+  body.axis-right .content { padding-left: 0; padding-right: 10px; }
+  body.axis-right .blank-meta { padding-left: 0; padding-right: 4px; }
+  body.axis-right .tick .tick-day { left: auto; right: 0; }
+  body.axis-right .tick .tick-dow { margin-right: 0; margin-left: 4px; }
+  body.axis-right .tick .tick-holi { margin-right: 0; margin-left: 4px; }
+  body.axis-right .tick .tick-month { margin-right: 0; margin-left: 4px; }
+  body.axis-right .tick .tick-dot { left: auto; right: var(--axis-x); transform: translate(50%, -50%); }
+  body.axis-right .card-wrap::before { left: auto; right: 0; }
+  body.axis-right .card { padding: 10px 13px 10px 6px; }
+  body.axis-right .today-box::before { left: auto; right: 0; border-radius: 0 var(--radius) var(--radius) 0; }
+
+  .viewport { flex: 1 1 auto; min-height: 0; height: auto; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; -ms-overflow-style: none; -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%); mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%); }
+  /* 隐藏滚动条，保留滚动能力（仍可用鼠标滚轮/上下按钮） */
+  .viewport::-webkit-scrollbar { width: 0; height: 0; display: none; }
+  .scroll-btn { flex: none; display: flex; align-items: center; justify-content: center; gap: 5px; margin: 0 auto; padding: 0 14px; height: 26px; border: 1px solid var(--line); background: #fff; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; border-radius: 999px; box-shadow: var(--shadow); transition: all .18s ease; }
+  .scroll-btn:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+  .scroll-btn:disabled { opacity: .38; cursor: default; }
+  .scroll-btn .arw { font-size: 9px; }
+  /* 鼠标穿透开启：隐藏窗口控件（仅卡片可交互），取消穿透请从任务栏托盘图标菜单操作 */
+  body.passthrough-on .handle,
+  body.passthrough-on .resize-handle,
+  body.passthrough-on .scroll-btn { display: none !important; }
+  .scroll-up { margin-bottom: 6px; } .scroll-down { margin-top: 6px; }
+
+  .hint { margin-top: 12px; font-size: 10px; color: #9aa1b1; text-align: center; padding-top: 10px; border-top: 1px solid var(--line); line-height: 1.6; }
+
+  .toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%) translateY(20px); background: rgba(31,36,48,.9); color: #fff; font-size: 11px; padding: 8px 14px; border-radius: 999px; opacity: 0; pointer-events: none; transition: all .28s ease; z-index: 999; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+  <div class="glass"></div>
+
+  <!-- 悬浮把手：左键拖动，双击打开独立设置窗口 -->
+  <button class="handle" id="handleBtn" title="左键拖动 · 双击打开设置">
+    <span class="grip"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+  </button>
+
+  <!-- 右下角拉伸手柄：拖动调整窗口尺寸 -->
+  <button class="resize-handle" id="resizeHandle" title="拖动调整窗口大小">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M13 21 21 13M17 21 21 17M21 21v-4M21 21h-4"/></svg>
+  </button>
+
+  <!-- 右键菜单 -->
+  <div class="ctx-menu" id="ctxMenu">
+    <div class="ctx-label">筛选事件（可多选）</div>
+    <div class="ctx-chips" id="ctxChips">
+      <button class="ctx-chip" data-filter="开标" style="--chip:var(--open);--chip-bg:var(--open-bg)"><span class="chip-dot l-open"></span>开标</button>
+      <button class="ctx-chip" data-filter="候选人公示到期" style="--chip:var(--pub);--chip-bg:var(--pub-bg)"><span class="chip-dot l-pub"></span>公示到期</button>
+      <button class="ctx-chip" data-filter="中标通知书待发送" style="--chip:var(--send);--chip-bg:var(--send-bg)"><span class="chip-dot l-send"></span>待发送</button>
+      <button class="ctx-chip" data-filter="已完成" style="--chip:var(--done);--chip-bg:var(--done-bg)"><span class="chip-dot l-done"></span>已完成</button>
+      <button class="ctx-chip" data-filter="文件编制" style="--chip:var(--file);--chip-bg:var(--file-bg)"><span class="chip-dot l-file"></span>文件编制</button>
+      <button class="ctx-chip" data-filter="评标" style="--chip:var(--eval);--chip-bg:var(--eval-bg)"><span class="chip-dot l-eval"></span>评标</button>
+    </div>
+    <div class="ctx-sep"></div>
+    <button class="ctx-row" data-action="onlylabeled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h6"/><path d="m17 15 2 2 3-4"/></svg>只显示有标签的日期 <span class="val" id="ctxOnlyLabeledVal">开</span></button>
+    <button class="ctx-row" data-action="axisside"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4"/></svg>时间轴位置 <span class="val" id="ctxAxisSideVal">左</span></button>
+    <button class="ctx-row" data-action="linkarcs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4c6 0 6 16 12 16"/><path d="m14 18 3 2-3 2"/></svg>关联弧线 <span class="val" id="ctxLinkArcVal">开</span></button>
+    <button class="ctx-row" data-action="refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>刷新 CSV</button>
+    <button class="ctx-row" data-action="simplify"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg>文字简化设置 <span class="val">多组</span></button>
+    <button class="ctx-row" data-action="warnsetting"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>预警设置 <span class="val" id="ctxWarnVal">2天</span></button>
+    <button class="ctx-row" data-action="evalfilter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>评标负责人 <span class="val" id="ctxEvalOwnerVal">全部</span></button>
+    <button class="ctx-row" data-action="passthrough"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4"/></svg>鼠标穿透 <span class="val" id="ctxPassVal">关</span></button>
+    <button class="ctx-row" data-action="ontop"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 9h16z"/><path d="M4 14h16M4 19h16"/></svg>窗口置顶 <span class="val" id="ctxTopVal">关</span></button>
+    <div class="ctx-slider">背景透明 <input type="range" id="ctxOpacity" min="0" max="100" value="10"><span class="val" id="ctxOpacityVal">10%</span></div>
+    <div class="ctx-sep"></div>
+    <button class="ctx-row" data-action="customsize"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>自定义尺寸 <span class="val" id="ctxSizeVal">—</span></button>
+    <button class="ctx-row" data-action="resetsize"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M8 21H5a2 2 0 0 1-2-2v-3M21 16v3a2 2 0 0 1-2 2h-3"/></svg>重置尺寸 <span class="val">360×620</span></button>
+    <button class="ctx-row" data-action="hide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg>隐藏窗口</button>
+    <button class="ctx-row danger" data-action="quit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>退出程序</button>
+  </div>
+
+  <!-- 文字简化设置面板（多 tab） -->
+  <div class="settings-panel" id="settingsPanel">
+    <div class="sp-head">
+      <h3>文字简化设置</h3><span class="sp-sub">文字按规则替换，原文可悬停复制</span>
+      <button class="sp-close" id="spClose">×</button>
+    </div>
+    <div class="sp-tabs" id="spTabs"></div>
+    <div class="sp-body" id="spBody"></div>
+    <div class="sp-foot">
+      <button class="sp-btn ghost" id="spReset">恢复默认</button>
+      <button class="sp-btn primary" id="spSave">保存并应用</button>
+    </div>
+  </div>
+
+  <!-- 自定义窗口尺寸面板 -->
+  <div class="settings-panel size-panel" id="sizePanel">
+    <div class="sp-head">
+      <h3>自定义尺寸</h3><span class="sp-sub">输入宽高后应用，位置不变</span>
+      <button class="sp-close" id="spSizeClose">×</button>
+    </div>
+    <div class="size-body">
+      <div class="size-row"><label>宽度</label><input type="number" id="spSizeW" min="300" max="900" step="10"><span class="unit">px</span></div>
+      <div class="size-row"><label>高度</label><input type="number" id="spSizeH" min="420" max="1400" step="10"><span class="unit">px</span></div>
+      <div class="size-tip">允许范围：宽 300–900 px，高 420–1400 px。超出范围会自动收敛到边界。</div>
+    </div>
+    <div class="sp-foot">
+      <button class="sp-btn ghost" id="spSizeReset">默认 360×620</button>
+      <button class="sp-btn primary" id="spSizeApply">应用尺寸</button>
+    </div>
+  </div>
+
+  <!-- 标段不足预警设置面板 -->
+  <div class="settings-panel size-panel" id="warnPanel">
+    <div class="sp-head">
+      <h3>预警设置</h3><span class="sp-sub">标段不足的临近截止窗口</span>
+      <button class="sp-close" id="spWarnClose">×</button>
+    </div>
+    <div class="size-body">
+      <div class="size-row"><label>预警期</label><input type="number" id="spWarnDays" min="0.5" max="30" step="0.5"><span class="unit">天</span></div>
+      <div class="size-tip">距购买/投标截止不超过该天数、且家数不足 3 家时，标段数字变红并显示不足清单。默认 2 天（即 48 小时），范围 0.5–30 天。</div>
+    </div>
+    <div class="sp-foot">
+      <button class="sp-btn ghost" id="spWarnReset">默认 2 天</button>
+      <button class="sp-btn primary" id="spWarnApply">保存并应用</button>
+    </div>
+  </div>
+
+  <!-- 评标负责人筛选面板 -->
+  <div class="settings-panel size-panel" id="evalPanel">
+    <div class="sp-head">
+      <h3>评标负责人筛选</h3><span class="sp-sub">只看其负责的评标</span>
+      <button class="sp-close" id="spEvalClose">×</button>
+    </div>
+    <div class="size-body">
+      <div class="eval-owner-tools"><button id="spEvalAll">全选</button><button id="spEvalNone">清空</button></div>
+      <div class="eval-owner-list" id="evalOwnerList"></div>
+      <div class="size-tip">评标固定只显示今天及以后，不显示今天以前的卡片。默认显示全部负责人；勾选多个负责人时，评标卡片会显示负责人名字。数据来自评标计划表前三个 sheet。</div>
+    </div>
+    <div class="sp-foot">
+      <button class="sp-btn ghost" id="spEvalReset">全部负责人</button>
+      <button class="sp-btn primary" id="spEvalApply">保存并应用</button>
+    </div>
+  </div>
+
+  <div class="page">
+    <button class="scroll-btn scroll-up" id="scrollUp" aria-label="更早"><span class="arw">▲</span> 更早</button>
+    <div class="viewport" id="viewport"><div class="timeline" id="timeline"></div></div>
+    <button class="scroll-btn scroll-down" id="scrollDown" aria-label="更晚"><span class="arw">▼</span> 更晚</button>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="csvParser.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
