@@ -918,7 +918,7 @@
       updateEvalOwnerVal();
       toast('CSV 与评标数据已重新载入');
     } catch (err) {
-      toast('CSV 读取失败：' + err.message);
+      toast('CSV 读取失败');
     }
   }
 

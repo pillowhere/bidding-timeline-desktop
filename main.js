@@ -39,8 +39,9 @@ function bootstrapRuntimeDirs() {
   const copyIfMissing = (from, to) => {
     try { if (!fs.existsSync(to) && fs.existsSync(from)) fs.copyFileSync(from, to); } catch (e) {}
   };
-  // 数据种子：ledger/评标/来源配置/窗口配置/邮件上报配置（保留用户已有文件）
-  ['ledger.csv', 'evaluation.json', 'source-config.json', 'window-config.json', 'mail-config.json'].forEach((f) => {
+  // 数据种子：仅复制配置类文件（保留用户已有文件）。
+  // 内置开评标数据（ledger.csv / evaluation.json）不再随包分发，避免夹带任何预置数据。
+  ['source-config.json', 'window-config.json', 'mail-config.json'].forEach((f) => {
     copyIfMissing(path.join(__dirname, 'data', f), path.join(RUNTIME_DATA, f));
   });
   // 脚本种子：每次启动覆盖，保证与 exe 内版本一致
@@ -609,9 +610,14 @@ async function resolveCsvText(which) {
       return { ok: false, error: e.message, path: url };
     }
   }
-  // 本地文件（默认）。开标源留空回退内置模板；评标源留空上面已返回 notConfigured
+  // 本地文件（默认）。评标源留空上面已返回 notConfigured。
+  // 开标源留空时本应回退内置模板；内置数据已不随包分发，若文件不存在则返回空数据，
+  // 保证首次启动显示空时间轴而非报错（用户可在设置里配置自己的数据源）。
   const p = localPath || (isEval ? '' : CSV_PATH);
   if (!p) return { ok: false, notConfigured: true, source: 'eval:none' };
+  if (!isEval && !localPath && !fs.existsSync(p)) {
+    return { ok: true, text: '', path: '', source: 'empty', emptyTemplate: true };
+  }
   try {
     const buf = fs.readFileSync(p);
     const text = decodeCsv(buf);
@@ -704,6 +710,8 @@ ipcMain.handle('read-evaluation', () => {
     const data = JSON.parse(text);
     return { ok: true, data, path: EVAL_PATH };
   } catch (e) {
+    // 内置评标数据不随包分发：文件缺失时返回空记录，保证程序正常运行（空评标状态）
+    if (e && e.code === 'ENOENT') return { ok: true, data: { records: [] }, emptyTemplate: true, path: EVAL_PATH };
     return { ok: false, error: e.message, path: EVAL_PATH };
   }
 });

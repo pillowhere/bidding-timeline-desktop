@@ -579,13 +579,13 @@
   let updateCfg = { owner: '', repo: '', autoCheck: true, configured: false, currentVersion: '' };
 
   function setUpdateStatusText(text, kind) {
-    updateStatus.textContent = text;
+    updateStatus.textContent = '';
     updateStatus.className = 'src-status' + (kind ? ' ' + kind : '');
   }
   function renderUpdateCfg() {
     updateAutoCheck.classList.toggle('on', !!updateCfg.autoCheck);
     const ver = updateCfg.currentVersion || '—';
-    const src = updateCfg.configured ? '更新源已内置 · ' + updateCfg.owner + '/' + updateCfg.repo : '更新源检查中…';
+    const src = '';
     setUpdateStatusText('当前版本：' + ver + ' · ' + src, updateCfg.configured ? 'ok' : '');
   }
   async function loadUpdateCfg() {
@@ -649,7 +649,7 @@
       const r = await window.desktopAPI.setUpdateConfig({ owner: updateCfg.owner || '', repo: updateCfg.repo || '', autoCheck: updateAutoCheck.classList.contains('on') });
       updateCfg = r;
       toast(r.autoCheck ? '已开启启动时自动检查' : '已关闭启动时自动检查');
-    } catch (e) { toast('保存失败：' + e.message); }
+    } catch (e) { toast('保存失败'); }
   });
   updateCheckBtn.addEventListener('click', async () => {
     setUpdateStatusText('正在检查更新…', '');
