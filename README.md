@@ -174,3 +174,9 @@ npm run dev        # 启动并打开 DevTools（调试用）
 脚本会自动：本地打包 → 创建 GitHub Release → 上传安装版 exe、blockmap、latest.yml → 恢复占位符配置。
 
 更新源信息在打包时写入 `app-update.yml`，因此客户端无需用户填写即可检查更新。若需消除 SmartScreen 提示，需购买 OV/EV 代码签名证书。
+
+---
+
+## 下一步计划
+
+- 在发布中标通知书卡片上给出建议的代理服务费
