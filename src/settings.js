@@ -16,6 +16,7 @@
     linkArcs: 'timeline_link_arcs_v1',
     axisSide: 'timeline_axis_side_v1',
     dateMono: 'timeline_date_mono_v1',
+    hideControls: 'timeline_hide_controls_v1',
     simplify: 'timeline_simplify_v1'
   };
   const DEFAULT_WARN_DAYS = 2;
@@ -123,6 +124,14 @@
   }
   bindToggle('dateMonoToggle', loadDateMono, (v) => {
     lsSet(K.dateMono, v ? '1' : '0'); notify();
+  });
+
+  function loadHideControls() {
+    const raw = lsGet(K.hideControls);
+    return raw === null ? false : raw === '1';
+  }
+  bindToggle('hideControlsToggle', loadHideControls, (v) => {
+    lsSet(K.hideControls, v ? '1' : '0'); notify();
   });
 
   /* ---------- 外观：背景透明 ---------- */

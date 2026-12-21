@@ -115,7 +115,7 @@ let settingsWin = null;      // 独立设置窗口（双击拖动块打开，普
 let tray = null;
 let isPassthrough = false;   // 鼠标穿透开关（托盘/设置窗口共用）
 let hoverInteractive = false; // 渲染进程悬停在交互元素上
-let isAlwaysOnTop = false;   // 窗口置顶开关（托盘/设置窗口共用，默认非置顶，可被其他程序覆盖）
+let isAlwaysOnTop = true;    // 窗口置顶开关（托盘/设置窗口共用，默认开启，常驻桌面）
 let rebuildTrayMenu = () => {}; // 托盘菜单重建函数（createTray 时赋值，供 IPC 调用）
 
 /* ---------- 窗口位置 + 偏好持久化 ----------
@@ -124,8 +124,39 @@ let rebuildTrayMenu = () => {}; // 托盘菜单重建函数（createTray 时赋�
  *   - 主进程开关偏好：passthrough（鼠标穿透）、alwaysOnTop（窗口置顶）、loginItem（开机启动）
  * 这样重新打开时窗口位置与各项开关都按上次设置恢复。
  */
-const DEFAULT_PREFS = { passthrough: false, alwaysOnTop: false, loginItem: false };
+const DEFAULT_PREFS = { passthrough: false, alwaysOnTop: true, loginItem: false, visible: true };
 let boundsCache = null; // 最近一次窗口 bounds，供退出前强制落盘（防抖 timer 可能未触发）
+// 用户主动隐藏标记：与 Win+D 造成的“最小化”区分开。
+// 置顶循环只在非主动隐藏时维护层级，避免把用户刻意隐藏的窗口又恢复出来。
+let userHidden = false;
+
+// 窗口尺寸边界：拉伸手柄、自定义尺寸、启动恢复共用同一套限制。
+const MIN_W = 300, MIN_H = 420, MAX_W = 900, MAX_H = 1400;
+// 把 bounds 钳制到目标显示器工作区，并修正历史坏值。
+// 旧配置里可能出现负坐标（窗口跑到屏幕上方）或超大尺寸（height 超过上限），
+// 表现为“重启后窗口不见了 / 位置没保存”。这里统一在写入与读回时兜底。
+function clampBounds(b) {
+  const width = Math.max(MIN_W, Math.min(MAX_W, Math.round(Number(b.width) || 360)));
+  const height = Math.max(MIN_H, Math.min(MAX_H, Math.round(Number(b.height) || 620)));
+  const px = Number(b.x), py = Number(b.y);
+  let wa;
+  try {
+    wa = screen.getDisplayMatching({
+      x: Number.isFinite(px) ? px : 0,
+      y: Number.isFinite(py) ? py : 0,
+      width, height
+    }).workArea;
+  } catch (e) {
+    wa = screen.getPrimaryDisplay().workArea;
+  }
+  const maxX = wa.x + wa.width - width;
+  const maxY = wa.y + wa.height - height;
+  return {
+    x: Math.round(Math.max(wa.x, Math.min(Number.isFinite(px) ? px : wa.x, maxX > wa.x ? maxX : wa.x))),
+    y: Math.round(Math.max(wa.y, Math.min(Number.isFinite(py) ? py : wa.y, maxY > wa.y ? maxY : wa.y))),
+    width, height
+  };
+}
 function loadConfig() {
   try {
     if (fs.existsSync(CONFIG_PATH)) return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -155,11 +186,12 @@ function schedulePersist() {
     boundsCache = { x: b.x, y: b.y, width: b.width, height: b.height };
   }
   if (persistTimer) clearTimeout(persistTimer);
+  // 位置数据量极小，50ms 足够合并连续拖动，又不会因强杀/崩溃丢失最后位置。
   persistTimer = setTimeout(() => {
     persistTimer = null;
     if (!boundsCache) return;
     saveConfig(boundsCache);
-  }, 400);
+  }, 50);
 }
 // 读取偏好（与位置尺寸同文件，缺失项用默认值）
 function loadPrefs() {
@@ -169,7 +201,8 @@ function loadPrefs() {
   })();
   return {
     passthrough: cfg.passthrough === true,
-    alwaysOnTop: cfg.alwaysOnTop === true,
+    alwaysOnTop: cfg.alwaysOnTop !== false,  // 缺省视为开启：老配置无此键也能默认置顶
+    visible: cfg.visible !== false,          // 缺省视为显示：老配置无此键保持原行为
     // 开机启动以系统真实状态为准（用户可能在系统设置里改过），配置缺失时回退系统状态
     loginItem: cfg.loginItem === undefined ? login : cfg.loginItem === true
   };
@@ -203,9 +236,11 @@ function createWindow() {
   // 默认右上角，留出边距
   const x = cfg.x != null ? cfg.x : primary.width - width - 40;
   const y = cfg.y != null ? cfg.y : 60;
+  // 启动即钳制：修正历史坏值（负坐标 / 超大尺寸），保证窗口落在可见工作区内
+  const bounds = clampBounds({ x, y, width, height });
 
   win = new BrowserWindow({
-    width, height, x, y,
+    width: bounds.width, height: bounds.height, x: bounds.x, y: bounds.y,
     transparent: true,          // 透明背景
     frame: false,               // 无边框
     // 关闭系统级缩放：无边框透明窗被系统拉伸会导致内容变形（卡片被拉长）。
@@ -213,7 +248,7 @@ function createWindow() {
     resizable: false,
     hasShadow: false,
     skipTaskbar: true,          // 任务栏不显示图标；仍可通过系统托盘找回/操作窗口
-    alwaysOnTop: false,         // 默认非置顶，可被其它程序覆盖
+    alwaysOnTop: true,          // 创建即进入 topmost 带；Win+D 显示桌面时仍留驻
     fullscreenable: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -222,6 +257,10 @@ function createWindow() {
       enableRemoteModule: false
     }
   });
+
+  // 恢复上次的显示/隐藏状态：用户主动隐藏过则保持隐藏，托盘图标仍可随时找回。
+  userHidden = prefs.visible === false;
+  if (userHidden) win.hide();
 
   // 按默认开关应用置顶状态（默认非置顶，可被其它程序覆盖）
   applyAlwaysOnTop();
@@ -239,7 +278,11 @@ function createWindow() {
   // 拖动/拉伸 IPC 里还会显式调用 schedulePersist，确保位置可靠落盘。
   win.on('moved', schedulePersist);
   win.on('resized', schedulePersist);
-  win.on('closed', () => { win = null; });
+
+  win.on('closed', () => { stopTopmostLoop(); win = null; });
+
+  // 把钳制后的合法 bounds 立即写回，逐步修正历史坏值（负坐标 / 超大尺寸）
+  schedulePersist();
 }
 
 /* ---------- 独立设置窗口 ----------
@@ -303,12 +346,35 @@ function applyMousePassthrough() {
 
 /* ---------- 窗口置顶控制 ---------- */
 // 关闭置顶后窗口回到普通层级，可被其它程序覆盖；通过系统托盘仍可找回/操作窗口。
+//
+// 持续重新置顶：复刻 BongoCat 的保险循环。某些 Windows 版本上，单次 setAlwaysOnTop
+// 会被「显示桌面」(Win+D) 把窗口压回普通层级或最小化；这里每 50ms 重新断言一次
+// topmost 层级 + 全工作区可见，并在被最小化时立即恢复，确保窗口始终留在桌面。
+let topmostTimer = null;
+function startTopmostLoop() {
+  stopTopmostLoop();
+  if (!isAlwaysOnTop) return;
+  topmostTimer = setInterval(() => {
+    if (!win || win.isDestroyed()) return;
+    if (userHidden) return;   // 用户主动隐藏时不再维护层级，避免把隐藏窗口又恢复出来
+    try {
+      if (win.isMinimized()) win.restore();   // 被 Win+D 强制最小化时立即恢复
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    } catch (e) {}
+  }, 50);
+}
+function stopTopmostLoop() {
+  if (topmostTimer) { clearInterval(topmostTimer); topmostTimer = null; }
+}
 function applyAlwaysOnTop() {
   if (!win || win.isDestroyed()) return;
   if (isAlwaysOnTop) {
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    startTopmostLoop();
   } else {
+    stopTopmostLoop();
     win.setAlwaysOnTop(false);
   }
 }
@@ -326,10 +392,7 @@ function createTray() {
       { label: '标段时间轴', enabled: false },
       { type: 'separator' },
       { label: win && win.isVisible() ? '隐藏窗口' : '显示窗口', click: () => {
-          if (!win) return;
-          win.isVisible() ? win.hide() : win.show();
-          rebuildTrayMenu();
-          broadcastMainVisibility();
+          setMainWindowVisible(!(win && win.isVisible()));
         }
       },
       { label: '设置…', click: () => openSettingsWindow() },
@@ -345,7 +408,7 @@ function createTray() {
       { label: '重置位置', click: () => {
           if (!win) return;
           const p = screen.getPrimaryDisplay().workAreaSize;
-          const def = { x: p.width - 400, y: 60, width: 360, height: 620 };
+          const def = clampBounds({ x: p.width - 400, y: 60, width: 360, height: 620 });
           win.setBounds(def);
           boundsCache = def;
           saveConfig(def); // 合并写入：只重置位置字段，保留开关偏好
@@ -367,10 +430,7 @@ function createTray() {
   };
   rebuildTrayMenu();
   tray.on('click', () => {
-    if (!win) return;
-    win.isVisible() ? win.hide() : win.show();
-    rebuildTrayMenu();
-    broadcastMainVisibility();
+    setMainWindowVisible(!(win && win.isVisible()));
   });
 }
 
@@ -826,19 +886,34 @@ function broadcastMainVisibility() {
   }
 }
 
+// 统一的主窗口显示/隐藏入口：托盘、设置窗口、右键关闭都走这里，顺带持久化 visible 偏好。
+// userHidden 用来区分“用户主动隐藏”与“Win+D 最小化”，避免置顶循环误恢复隐藏窗口。
+function setMainWindowVisible(visible) {
+  if (!win || win.isDestroyed()) return;
+  if (visible) {
+    if (!win.isVisible()) { win.show(); win.focus(); }
+    userHidden = false;
+  } else {
+    win.hide();
+    userHidden = true;
+  }
+  savePrefs({ visible: !userHidden });
+  rebuildTrayMenu();
+  broadcastMainVisibility();
+}
+
 // 窗口控制
 ipcMain.on('window-control', (evt, action) => {
   if (!win) return;
   switch (action) {
-    case 'close':   win.hide(); break;             // 关闭=隐藏到托盘
+    case 'close':   setMainWindowVisible(false); break;  // 关闭=隐藏到托盘（并记住隐藏状态）
     case 'minimize': win.minimize(); break;
-    case 'hide':    win.hide(); break;
-    case 'show':    if (!win.isVisible()) { win.show(); win.focus(); } break;
-    case 'toggle-visible': win.isVisible() ? win.hide() : (win.show(), win.focus()); break;
+    case 'hide':    setMainWindowVisible(false); break;
+    case 'show':    setMainWindowVisible(true); break;
+    case 'toggle-visible': setMainWindowVisible(!win.isVisible()); break;
     case 'quit':    app.isQuitting = true; app.quit(); break;
   }
-  if (action !== 'minimize' && action !== 'quit') broadcastMainVisibility();
-  rebuildTrayMenu();
+  if (action === 'minimize' || action === 'quit') rebuildTrayMenu();
 });
 
 /* ---------- 独立设置窗口 IPC ---------- */
@@ -889,19 +964,19 @@ ipcMain.on('drag-start', () => {
 ipcMain.on('drag-move', (evt, totalDx, totalDy) => {
   if (!win || win.isDestroyed() || !dragOrigin) return;
   if (!Number.isFinite(totalDx) || !Number.isFinite(totalDy)) return;
-  win.setBounds({
-    x: Math.round(dragOrigin.x + totalDx),
-    y: Math.round(dragOrigin.y + totalDy),
-    width: dragOrigin.width,   // 锁定宽高，防止 DPI 换算导致尺寸漂移
+  // 锁定宽高，防止 DPI 换算导致尺寸漂移；同时把坐标钳制在工作区内，避免拖出屏幕找不到
+  win.setBounds(clampBounds({
+    x: dragOrigin.x + totalDx,
+    y: dragOrigin.y + totalDy,
+    width: dragOrigin.width,
     height: dragOrigin.height
-  });
+  }));
   schedulePersist(); // 显式保存：setBounds 不保证触发 moved 事件
 });
 ipcMain.on('drag-end', () => { dragOrigin = null; });
 
 // 右下角拉伸手柄：程序化改窗口尺寸（resizable:false 下 setBounds 仍有效）
 // 记录起始 bounds，移动时按累计增量算新宽高，并限制最小/最大尺寸
-const MIN_W = 300, MIN_H = 420, MAX_W = 900, MAX_H = 1400;
 let resizeOrigin = null;
 ipcMain.on('resize-start', () => {
   if (!win || win.isDestroyed()) return;
@@ -911,7 +986,7 @@ ipcMain.on('resize-move', (evt, dw, dh) => {
   if (!win || win.isDestroyed() || !resizeOrigin) return;
   const w = Math.max(MIN_W, Math.min(MAX_W, Math.round(resizeOrigin.width + dw)));
   const h = Math.max(MIN_H, Math.min(MAX_H, Math.round(resizeOrigin.height + dh)));
-  win.setBounds({ x: resizeOrigin.x, y: resizeOrigin.y, width: w, height: h });
+  win.setBounds(clampBounds({ x: resizeOrigin.x, y: resizeOrigin.y, width: w, height: h }));
   schedulePersist();
 });
 ipcMain.on('resize-end', () => { resizeOrigin = null; });
@@ -929,7 +1004,7 @@ ipcMain.on('set-size', (evt, w, h) => {
   const width = Math.max(MIN_W, Math.min(MAX_W, Math.round(Number(w) || 360)));
   const height = Math.max(MIN_H, Math.min(MAX_H, Math.round(Number(h) || 620)));
   const b = win.getBounds();
-  win.setBounds({ x: b.x, y: b.y, width, height });
+  win.setBounds(clampBounds({ x: b.x, y: b.y, width, height }));
   schedulePersist();
 });
 
@@ -937,7 +1012,7 @@ ipcMain.on('set-size', (evt, w, h) => {
 ipcMain.on('reset-size', () => {
   if (!win || win.isDestroyed()) return;
   const b = win.getBounds();
-  win.setBounds({ x: b.x, y: b.y, width: 360, height: 620 });
+  win.setBounds(clampBounds({ x: b.x, y: b.y, width: 360, height: 620 }));
   schedulePersist();
 });
 
@@ -1169,6 +1244,7 @@ app.whenReady().then(() => {
 // 退出前强制保存当前位置：即使 400ms 防抖 timer 尚未触发，也可能记住最后位置
 app.on('before-quit', () => {
   app.isQuitting = true;
+  stopTopmostLoop();   // 停止持续置顶定时器，避免退出时空转
   flushBounds();
 });
 

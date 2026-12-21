@@ -258,6 +258,10 @@
   .count { flex: none; font-size: 9px; color: var(--muted); font-weight: 600; background: #f4f5f9; border-radius: 999px; padding: 4px 5px; white-space: nowrap; }
   /* 标签数字后面显示周几（替代原展开箭头图标） */
   .card-dow { flex: none; font-size: 10px; font-weight: 700; color: var(--kind, var(--muted)); background: var(--kind-bg, #f4f5f9); border-radius: 999px; padding: 3px 6px; white-space: nowrap; }
+  /* 阶段打钩圆圈：点一次推进卡片到下一阶段（文件编制→开标→评标→公示到期→待发送→已完成→消失） */
+  .stage-check { flex: none; width: 14px; height: 14px; margin-left: 2px; box-sizing: border-box; border: 1.6px solid var(--kind, var(--muted)); border-radius: 50%; background: transparent; cursor: pointer; transition: background .15s ease, transform .15s ease, box-shadow .15s ease; }
+  .stage-check:hover { background: var(--kind-bg, #f4f5f9); transform: scale(1.15); box-shadow: 0 0 0 3px var(--kind-bg, #f4f5f9); }
+  .stage-check:active { transform: scale(.92); }
   .card .holi-tag { margin-left: 0; }
 
   .detail { max-height: 0; opacity: 0; overflow: hidden; transition: max-height .3s ease, opacity .2s ease; border-top: 1px solid transparent; }
@@ -354,6 +358,9 @@
   body.passthrough-on .handle,
   body.passthrough-on .resize-handle,
   body.passthrough-on .scroll-btn { display: none !important; }
+  /* 隐藏窗口控件（设置项）：拖动块 + 更早/更晚滚动按钮；保留右下角拉伸手柄以便调整尺寸 */
+  body.hide-controls .handle,
+  body.hide-controls .scroll-btn { display: none !important; }
   .scroll-up { margin-bottom: 6px; } .scroll-down { margin-top: 6px; }
 
   .hint { margin-top: 12px; font-size: 10px; color: #9aa1b1; text-align: center; padding-top: 10px; border-top: 1px solid var(--line); line-height: 1.6; }
@@ -391,6 +398,7 @@
     <button class="ctx-row" data-action="axisside"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4"/></svg>时间轴位置 <span class="val" id="ctxAxisSideVal">左</span></button>
     <button class="ctx-row" data-action="linkarcs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4c6 0 6 16 12 16"/><path d="m14 18 3 2-3 2"/></svg>关联弧线 <span class="val" id="ctxLinkArcVal">开</span></button>
     <button class="ctx-row" data-action="refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>刷新 CSV</button>
+    <button class="ctx-row" data-action="resetstage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>重置卡片进度</button>
     <button class="ctx-row" data-action="simplify"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h7"/></svg>文字简化设置 <span class="val">多组</span></button>
     <button class="ctx-row" data-action="warnsetting"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>预警设置 <span class="val" id="ctxWarnVal">2天</span></button>
     <button class="ctx-row" data-action="evalfilter"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>评标负责人 <span class="val" id="ctxEvalOwnerVal">全部</span></button>

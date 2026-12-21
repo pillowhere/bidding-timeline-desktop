@@ -250,6 +250,23 @@
     try { localStorage.setItem(BG_OPACITY_STORE_KEY, String(v)); } catch (e) {}
   }
 
+  /* ---------- 卡片阶段推进（周几后的打钩圆圈）----------
+   * 点一次圆圈 → 卡片进入下一阶段：文件编制→开标→评标→公示到期→待发送→已完成→消失。
+   * 只改外观（图标/颜色/标题/data-kind），项目内容不变；进度仅本次运行有效，不持久化。
+   * 每张卡片以 `${日期序号}|${原始kind}` 为稳定标识，右键「重置卡片进度」清空。
+   */
+  const STAGE_CHAIN = ['文件编制', '开标', '评标', '候选人公示到期', '中标通知书待发送', '已完成'];
+  const cardStageOffset = new Map(); // key -> 推进次数；消失=推进次数使索引超出链尾
+  function cardStageKey(idx, baseKind) { return idx + '|' + baseKind; }
+  // 返回该卡片当前应显示的 kind；null 表示已推进到「消失」
+  function displayKindFor(idx, baseKind) {
+    const base = STAGE_CHAIN.indexOf(baseKind);
+    if (base < 0) return baseKind; // 未知 kind 不参与推进
+    const off = cardStageOffset.get(cardStageKey(idx, baseKind)) || 0;
+    const at = base + off;
+    return at >= STAGE_CHAIN.length ? null : STAGE_CHAIN[at];
+  }
+
   let P = {}, events = [], activeKinds = loadFilterKinds();
   let onlyLabeled = loadOnlyLabeled(); // 只显示有事件标签的日期（隐藏空白日），默认开启
   let showSubmit = false; // 标段数字点击切换：false=标段数量，true=递交家数（项目各标段取最大值）
@@ -288,6 +305,17 @@
   function applyDateMono(on) {
     dateMono = !!on;
     document.body.classList.toggle('date-mono', dateMono);
+  }
+
+  /* 隐藏窗口控件：拖动块 + 更早/更晚滚动按钮，让界面更简洁。默认关闭。 */
+  const HIDE_CONTROLS_STORE_KEY = 'timeline_hide_controls_v1';
+  function loadHideControls() {
+    try { const raw = localStorage.getItem(HIDE_CONTROLS_STORE_KEY); if (raw !== null) return raw === '1'; }
+    catch (e) {}
+    return false;
+  }
+  function applyHideControls(on) {
+    document.body.classList.toggle('hide-controls', !!on);
   }
 
   function loadEvalOwners() {
@@ -448,6 +476,14 @@
         : lots + '个标段 · 点击看递交家数';
     });
   }
+  // 阶段打钩圆圈：点一次推进卡片到下一阶段（阻止冒泡，避免触发展开）
+  timeline.addEventListener('click', (e) => {
+    const chk = e.target.closest && e.target.closest('.stage-check');
+    if (!chk || !timeline.contains(chk)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    advanceStage(chk);
+  }, true); // 捕获阶段，先于卡片展开的冒泡监听
   // 卡片展开：事件委托到 timeline，避免每次 render 后逐个绑定监听器
   timeline.addEventListener('click', (e) => {
     const btn = e.target.closest && e.target.closest('.card');
@@ -458,6 +494,122 @@
     btn.setAttribute('aria-expanded', String(open));
     scheduleTicks();
   });
+
+  /* ---------- 阶段切换动画（移植自 vanish-lab：尘埃消散 / 像素爆散）----------
+   * 主程序卡片是 DOM（纯色背景+文字+图标），不是位图，不能照搬 lab 的 background-image 切片。
+   * 方案：把卡片 cloneNode 切成网格瓦片，每片只露出对应区域，于是文字/图标/色条一起飞散。
+   * 全部用 Web Animations API，无外部依赖；尊重 prefers-reduced-motion（直接跳过动画）。
+   */
+  var reduceFx = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // 把目标元素克隆并切成 tile 大小的网格瓦片，返回 {layer, tiles}
+  function makeShards(target, tile) {
+    var rect = target.getBoundingClientRect();
+    var cols = Math.max(1, Math.ceil(rect.width / tile));
+    var rows = Math.max(1, Math.ceil(rect.height / tile));
+    var tw = rect.width / cols, th = rect.height / rows;
+    var layer = document.createElement('div');
+    layer.className = 'fx-layer';
+    layer.style.cssText = 'position:fixed;left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px;z-index:90;pointer-events:none;';
+    var tiles = [];
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < cols; c++) {
+        var shard = document.createElement('div');
+        shard.style.cssText = 'position:absolute;left:' + (c * tw) + 'px;top:' + (r * th) + 'px;width:' + tw + 'px;height:' + th + 'px;overflow:hidden;';
+        // 每片放一份卡片克隆，用负偏移露出对应网格区域
+        var clone = target.cloneNode(true);
+        clone.classList.remove('is-gone', 'filtered-out');
+        clone.style.cssText = 'position:absolute;left:' + (-c * tw) + 'px;top:' + (-r * th) + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px;margin:0;transform:none;box-shadow:none;pointer-events:none;';
+        shard.appendChild(clone);
+        layer.appendChild(shard);
+        tiles.push({ el: shard, r: r, c: c, cx: c * tw + tw / 2, cy: r * th + th / 2 });
+      }
+    }
+    document.body.appendChild(layer);
+    return { layer: layer, tiles: tiles, rect: rect };
+  }
+
+  // 尘埃消散：每片沿随机方向飘散+旋转+缩小淡出（沿对角线波浪错峰）
+  function fxDust(target) {
+    if (reduceFx) return 0;
+    var g = makeShards(target, 14);
+    g.tiles.forEach(function (t) {
+      var dx = (Math.random() - .5) * 150, dy = -25 - Math.random() * 100, rot = (Math.random() - .5) * 200;
+      t.el.animate([
+        { transform: 'translate(0,0) rotate(0deg)', opacity: 1 },
+        { transform: 'translate(' + dx + 'px,' + dy + 'px) rotate(' + rot + 'deg) scale(.35)', opacity: 0 }
+      ], { duration: 640, delay: (t.r + t.c) * 9, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' });
+    });
+    setTimeout(function () { g.layer.remove(); }, 1200);
+    return 640;
+  }
+
+  // 像素爆散：从点击点炸开，翻转、坠落、淡出
+  function fxBurst(target, origin) {
+    if (reduceFx) return 0;
+    var g = makeShards(target, 12);
+    var ox = origin ? origin.x - g.rect.left : g.rect.width / 2;
+    var oy = origin ? origin.y - g.rect.top : g.rect.height / 2;
+    g.tiles.forEach(function (t) {
+      var ang = Math.atan2(t.cy - oy, t.cx - ox);
+      var dist = 110 + Math.random() * 170;
+      var dx = Math.cos(ang) * dist, dy = Math.sin(ang) * dist + 70, rot = (Math.random() - .5) * 720;
+      t.el.animate([
+        { transform: 'translate(0,0) rotate(0deg)', opacity: 1, offset: 0 },
+        { transform: 'translate(' + (dx * .5) + 'px,' + (dy * .35) + 'px) rotate(' + (rot * .5) + 'deg)', opacity: 1, offset: .4 },
+        { transform: 'translate(' + dx + 'px,' + dy + 'px) rotate(' + rot + 'deg) scale(.3)', opacity: 0, offset: 1 }
+      ], { duration: 820, delay: Math.random() * 70, easing: 'cubic-bezier(.15,.6,.3,1)', fill: 'forwards' });
+    });
+    setTimeout(function () { g.layer.remove(); }, 1050);
+    return 820;
+  }
+
+  /* ---------- 阶段推进：打钩圆圈 ---------- */
+  function advanceStage(checkEl) {
+    const key = checkEl.getAttribute('data-stage-key');
+    if (!key) return;
+    const parts = key.split('|');
+    const idx = Number(parts[0]);
+    const baseKind = parts.slice(1).join('|');
+    const base = STAGE_CHAIN.indexOf(baseKind);
+    if (base < 0) return; // 未知 kind 不参与
+    const off = (cardStageOffset.get(key) || 0) + 1;
+    cardStageOffset.set(key, off);
+    const displayKind = displayKindFor(idx, baseKind);
+    const wrap = checkEl.closest('.card-wrap');
+    if (!wrap) { applyFilter(true); return; }
+
+    if (displayKind === null) {
+      // 最终「消失」：像素爆散。先按当前外观生成瓦片，再从点击点炸开
+      var origin = { x: checkEl.getBoundingClientRect().left + 7, y: checkEl.getBoundingClientRect().top + 7 };
+      fxBurst(wrap, origin);
+      wrap.remove();
+      toast('卡片已消失（右键「重置卡片进度」可恢复）');
+    } else {
+      // 阶段切换：先按旧外观生成尘埃瓦片，再更新 DOM 到新阶段，瓦片飞散、新外观显现
+      var hasFx = !reduceFx;
+      if (hasFx) fxDust(wrap);
+      wrap.setAttribute('data-kind', displayKind);
+      const icon = wrap.querySelector('.card-icon');
+      if (icon) icon.innerHTML = ICONS[displayKind] || '';
+      const title = wrap.querySelector('.card-title');
+      if (title) { title.textContent = displayKind; title.setAttribute('data-kind', displayKind); }
+      // 动画期间让真实卡片先淡出再显现，避免与飞散的瓦片重影
+      if (hasFx) {
+        wrap.style.opacity = '0';
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            wrap.style.transition = 'opacity .35s ease';
+            wrap.style.opacity = '1';
+            setTimeout(function () { wrap.style.transition = ''; }, 400);
+          });
+        });
+      }
+      toast('已推进到：' + displayKind);
+    }
+    // 只更新样式与筛选，保持滚动位置（不 centerToday）
+    applyFilter(true);
+  }
   document.addEventListener('click', (e) => {
     const el = e.target.closest && e.target.closest('[data-toggle-submit]');
     if (!el) return;
@@ -551,7 +703,14 @@
       const dateHtml = `${monthHtml}<div class="node"><span class="dot" title="${t.y}年${t.m}月${t.d}日 ${dowText}">${t.d}</span></div>`;
 
       const cardsHtml = ev.cards.map((card) => {
+        // 阶段推进：取该卡片当前显示阶段；已推进到「消失」则不再渲染
+        const stageKey = cardStageKey(ev.idx, card.kind);
+        const displayKind = displayKindFor(ev.idx, card.kind);
+        if (displayKind === null) return '';
+        // 圆圈：点一次推进一阶段；评标卡片同样支持打钩切换外观
+        const checkHtml = `<span class="stage-check" data-stage-key="${stageKey}" title="点一下推进到下一阶段" role="button" aria-label="推进阶段"></span>`;
         // 评标卡片：项目名 / 评标日期 / 评标室；多负责人时显示负责人
+        // 内容仍按原始 kind 渲染（阶段推进只改外观），故这里判断 card.kind 不变
         if (card.kind === '评标') {
           const itemsHtml = (card.evalItems || []).map((it) => {
             const fullName = String(it.project || '').trim();
@@ -566,12 +725,13 @@
               <div class="eval-meta"><span class="eval-date">评标：<b>${esc(it.evalDate)}</b></span>${roomHtml}${ownerHtml}</div>
             </div>`;
           }).join('');
-          return `<div class="card-wrap" data-kind="评标">
+          return `<div class="card-wrap" data-kind="${displayKind}">
             <button class="card" aria-expanded="false">
-              <span class="card-icon">${ICONS['评标']}</span>
-              <span class="card-title" data-kind="评标">评标</span>
+              <span class="card-icon">${ICONS[displayKind] || ''}</span>
+              <span class="card-title" data-kind="${displayKind}">${displayKind}</span>
               <span class="count">${(card.evalItems || []).length}</span>
               <span class="card-dow">${dowText}</span>
+              ${checkHtml}
             </button>
             <div class="detail"><div class="detail-inner">${itemsHtml}</div></div>
           </div>`;
@@ -617,12 +777,13 @@
           const lotHint = showSubmit ? '递交家数 ' + subMax + ' · 点击查看标段数' : lotCount + '个标段 · 点击看递交家数';
           return `<div class="proj-block"><div class="proj-line"><span class="proj-name copy-item" data-copy="${esc(fullName)}" data-shown="${esc(shownName)}">${shownName}</span><span class="${lotCls}" data-toggle-submit data-lots="${lotCount}" data-submit="${subMax}" title="${esc(lotHint)}"${lotAttr}>${lotNum}</span></div>${contactHtml}</div>`;
         }).join('');
-        return `<div class="card-wrap" data-kind="${card.kind}">
+        return `<div class="card-wrap" data-kind="${displayKind}">
           <button class="card" aria-expanded="false">
-            <span class="card-icon">${ICONS[card.kind] || ''}</span>
-            <span class="card-title" data-kind="${card.kind}">${card.kind}</span>
+            <span class="card-icon">${ICONS[displayKind] || ''}</span>
+            <span class="card-title" data-kind="${displayKind}">${displayKind}</span>
             <span class="count">${card.projects.length}</span>
             <span class="card-dow">${dowText}</span>
+            ${checkHtml}
           </button>
           <div class="detail"><div class="detail-inner">${projBlocks}</div></div>
         </div>`;
@@ -654,7 +815,7 @@
       }
     });
   }
-  function applyFilter() {
+  function applyFilter(skipCenter) {
     const isAll = isAllKinds(activeKinds);
     ctxChips.querySelectorAll('.ctx-chip').forEach((c) => {
       const f = c.dataset.filter;
@@ -684,7 +845,7 @@
     });
     relayoutVisible();
     addTicks();
-    requestAnimationFrame(() => { centerToday(); updateScrollBtns(); drawLinkArcs(); });
+    requestAnimationFrame(() => { if (!skipCenter) centerToday(); updateScrollBtns(); drawLinkArcs(); });
   }
   ctxChips.addEventListener('click', (e) => {
     const chip = e.target.closest('.ctx-chip');
@@ -1230,6 +1391,13 @@
     if (!row) return;
     const action = row.dataset.action;
     if (action === 'refresh') { refreshAll(); hideCtxMenu(); }
+    else if (action === 'resetstage') {
+      cardStageOffset.clear();
+      document.querySelectorAll('.fx-layer').forEach(function (n) { n.remove(); }); // 清理飞散中的瓦片
+      render();
+      hideCtxMenu();
+      toast('卡片进度已重置');
+    }
     else if (action === 'simplify') { openSimplifyPanel(); hideCtxMenu(); }
     else if (action === 'passthrough') { togglePassthrough(); }
     else if (action === 'ontop') { toggleAlwaysOnTop(); }
@@ -1487,6 +1655,8 @@
     applyAxisSide(loadAxisSide());
     // 日期颜色模式（黑色不跟随卡片 + 周末节假日红色）：只切 body class，不重建 DOM
     applyDateMono(loadDateMono());
+    // 隐藏窗口控件（拖动块 + 更早/更晚）
+    applyHideControls(loadHideControls());
     // 评标负责人：重建评标事件（去掉旧评标事件再 concat）
     selectedEvalOwners = loadEvalOwners();
     events = events.filter((e) => !(e.cards && e.cards.length === 1 && e.cards[0].kind === '评标'));
@@ -1509,6 +1679,7 @@
   // 启动加载
   applyAxisSide(loadAxisSide());
   applyDateMono(loadDateMono());
+  applyHideControls(loadHideControls());
   updateLinkArcVal();
   loadData();
 })();

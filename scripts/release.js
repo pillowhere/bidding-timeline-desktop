@@ -26,6 +26,7 @@ const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const PKG = path.join(ROOT, 'package.json');
 const GH_CFG = path.join(ROOT, 'data', '.github.json');
+const NOTES_PATH = path.join(ROOT, 'RELEASE_NOTES.md');
 const DIST = path.join(ROOT, 'dist');
 const GH_BIN = 'C:\\Program Files\\GitHub CLI\\gh.exe';
 
@@ -116,12 +117,22 @@ try {
 
   // 6) 用 gh 创建 Release 并上传（单进程，无竞态）
   console.log('[2/3] 创建 GitHub Release 并上传…');
+  let notes = '标段时间轴桌面版 ' + version;
+  if (fs.existsSync(NOTES_PATH)) {
+    const content = fs.readFileSync(NOTES_PATH, 'utf8').trim();
+    if (content) {
+      notes = content;
+      console.log('✓ 升级说明已加载：RELEASE_NOTES.md');
+    }
+  } else {
+    console.log('! 未找到 RELEASE_NOTES.md，使用默认说明');
+  }
   const assets = [setupPath, blockPath, latestPath];
   if (fs.existsSync(portablePath)) assets.push(portablePath); // 便携版一并上传，但不作为更新源
   // gh release create <tag> <files...> --repo <owner/repo> --title .. --notes ..
   const rel = run(GH_BIN, ['release', 'create', tag, ...assets,
     '--repo', owner + '/' + repo,
-    '--title', version, '--notes', '标段时间轴桌面版 ' + version],
+    '--title', version, '--notes', notes],
     { cwd: ROOT, env: Object.assign({}, process.env, { GH_TOKEN: token }) });
   if (rel.status !== 0) {
     // 若 tag 已存在，给出明确指引
