@@ -6,7 +6,7 @@
  * 兼容两类数据源：
  *  - 旧台账（14 列，UTF-8，横杠日期）：所属项目 / 中标候选人公示时间(区间串) /
  *    确定成交供应商时间 / 中标通知书发送时间(含“未发送”文字)
- *  - 新全量数据（71 列，GBK，斜杠日期）：项目名称 / 公示状态+公示开始时间+公示结束时间 /
+ *  - 新全量数据（71/75 列，GBK，斜杠日期）：项目名称 / 公示状态+公示开始时间+公示结束时间 /
  *    成交状态+确定成交时间 / 中标通知书状态+中标通知书发送时间
  * 四类事件规则保持一致：已完成 > 待发送 > 公示到期 > 开标
  */
@@ -91,6 +91,110 @@
     return dayOf(parts[1]);
   }
 
+  /* ---------- 代理费计算（差额定率累进法） ----------
+   * 默认费率与 D:\招标小助手3.0\服务费计算.html 一致；
+   * 用户可在设置窗口改分段折扣阈值、高/低折扣、最低收费和 7 档费率。
+   */
+  const DEFAULT_FEE_TYPES = {
+    '工程费率': [
+      { limit: 1000000, rate: 1.00 }, { limit: 5000000, rate: 0.70 },
+      { limit: 10000000, rate: 0.55 }, { limit: 50000000, rate: 0.35 },
+      { limit: 100000000, rate: 0.20 }, { limit: 1000000000, rate: 0.05 },
+      { limit: 'inf', rate: 0.05 }
+    ],
+    '物资费率': [
+      { limit: 1000000, rate: 1.50 }, { limit: 5000000, rate: 1.10 },
+      { limit: 10000000, rate: 0.80 }, { limit: 50000000, rate: 0.50 },
+      { limit: 100000000, rate: 0.25 }, { limit: 1000000000, rate: 0.05 },
+      { limit: 'inf', rate: 0.05 }
+    ],
+    '服务费率': [
+      { limit: 1000000, rate: 1.50 }, { limit: 5000000, rate: 0.80 },
+      { limit: 10000000, rate: 0.45 }, { limit: 50000000, rate: 0.25 },
+      { limit: 100000000, rate: 0.10 }, { limit: 1000000000, rate: 0.05 },
+      { limit: 'inf', rate: 0.05 }
+    ]
+  };
+  function normalizeFeeConfig(cfg) {
+    const c = cfg && typeof cfg === 'object' ? cfg : {};
+    const types = {};
+    Object.keys(DEFAULT_FEE_TYPES).forEach((name) => {
+      const rows = (c.types && c.types[name]) || DEFAULT_FEE_TYPES[name];
+      types[name] = rows.map((r) => ({
+        limit: r && String(r.limit).toLowerCase() === 'inf' ? 'inf' : Math.max(0, Number(r && r.limit) || 0),
+        rate: Math.max(0, Number(r && r.rate) || 0)
+      }));
+    });
+    return {
+      enabled: c.enabled !== false,
+      typeMode: c.typeMode === 'fixed' ? 'fixed' : 'auto',
+      fixedType: ['工程费率', '物资费率', '服务费率'].includes(c.fixedType) ? c.fixedType : '物资费率',
+      discountThreshold: Number(c.discountThreshold) > 0 ? Number(c.discountThreshold) : 10000000,
+      highDiscount: Number(c.highDiscount) > 0 ? Number(c.highDiscount) : 0.7,
+      lowDiscount: Number(c.lowDiscount) > 0 ? Number(c.lowDiscount) : 0.6,
+      minFee: Number.isFinite(Number(c.minFee)) ? Number(c.minFee) : 0,
+      types
+    };
+  }
+  function feeTypeFromCategory(s, cfg) {
+    if (cfg.typeMode === 'fixed') return cfg.fixedType;
+    const v = String(s || '');
+    if (/工程|施工|建设/.test(v)) return '工程费率';
+    if (/物资|货物|设备|材料/.test(v)) return '物资费率';
+    if (/服务|咨询|技术|检测/.test(v)) return '服务费率';
+    return cfg.fixedType;
+  }
+  function parseAmount(s) {
+    const m = String(s || '').replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+    return m ? Number(m[0]) : NaN;
+  }
+  function splitSlashList(s) {
+    return String(s || '').split(/\s*\/\s*/).map((x) => x.trim()).filter(Boolean);
+  }
+  function calcTieredFee(amount, cfg, typeName) {
+    const tiers = cfg.types[typeName] || cfg.types['物资费率'];
+    let prev = 0, raw = 0;
+    for (const t of tiers) {
+      const upper = t.limit === 'inf' ? Infinity : Number(t.limit);
+      if (!Number.isFinite(upper) && upper !== Infinity) continue;
+      const part = Math.max(0, Math.min(amount, upper) - prev);
+      if (part > 0) raw += part * (Number(t.rate) || 0) / 100;
+      prev = upper;
+      if (amount <= upper) break;
+    }
+    // 分段折扣：金额 ≥ 阈值用高折扣，低于阈值用低折扣。
+    const discount = amount >= cfg.discountThreshold ? cfg.highDiscount : cfg.lowDiscount;
+    let fee = raw * discount;
+    if (amount > 0 && fee < cfg.minFee) fee = cfg.minFee;
+    return Math.round(fee * 100) / 100;
+  }
+  // 中标金额/中标人可能都是 "A/B" 分段，按位置一一对应；数量不一致时平均分摊。
+  function buildAwardInfo(amountRaw, winnerRaw, categoryRaw, cfg) {
+    if (!cfg.enabled) return null;
+    const amounts = splitSlashList(amountRaw).map(parseAmount).filter((n) => Number.isFinite(n) && n > 0);
+    const names = splitSlashList(winnerRaw);
+    if (!amounts.length) return null;
+    const typeName = feeTypeFromCategory(categoryRaw, cfg);
+    let awards;
+    if (names.length && names.length === amounts.length) {
+      awards = amounts.map((amt, i) => ({
+        name: names[i], amount: amt, fee: calcTieredFee(amt, cfg, typeName), type: typeName
+      }));
+    } else if (names.length > 1 && amounts.length === 1) {
+      const fee = calcTieredFee(amounts[0], cfg, typeName);
+      awards = names.map((n) => ({
+        name: n, amount: amounts[0] / names.length,
+        fee: Math.round(fee / names.length * 100) / 100, type: typeName
+      }));
+    } else {
+      awards = [{
+        name: names[0] || '', amount: amounts[0],
+        fee: calcTieredFee(amounts[0], cfg, typeName), type: typeName
+      }];
+    }
+    return { type: typeName, awards };
+  }
+
   // 找到真正的表头行：腾讯文档导出时第 1 行是 sheet 名（如「12.21-12.25」），
   // 第 2 行才是表头；多个 sheet 拼接时表头还会重复。取关键字段命中最多的前几行。
   function findHeaderRow(rows) {
@@ -121,7 +225,17 @@
     return out;
   }
 
-  function csvToData(csvText, todayDay) {
+  // today 接受完整日期对象 {y,m,d}（跟随系统时钟）；兼容旧调用的数字日号（按 2026-12 处理）。
+  function csvToData(csvText, today, feeCfg) {
+    const feeConfig = normalizeFeeConfig(feeCfg);
+    let todayObj;
+    if (today && typeof today === 'object' && today.y != null) {
+      todayObj = { y: String(today.y), m: String(today.m).padStart(2, '0'), d: String(today.d).padStart(2, '0'), day: Number(today.d) };
+    } else {
+      const n = new Date();
+      const dd = (today != null && !isNaN(today)) ? Number(today) : n.getDate();
+      todayObj = { y: String(n.getFullYear()), m: String(n.getMonth() + 1).padStart(2, '0'), d: String(dd).padStart(2, '0'), day: dd };
+    }
     const rows = normalizeRows(csvText);
     if (rows.length < 2) return { P: {}, events: [] };
     const head = rows[0];
@@ -149,10 +263,12 @@
     const iSubmit = C('递交家数');                // 递交家数（标段数字点击切换用）
     const iBuyEnd = C('购买/下载结束时间');       // 购买/下载结束时间（48小时预警用，含时分）
     const iBidEnd = C('投标截止时间');            // 投标截止时间（48小时预警用，含时分）
+    const iAmount = C('中标金额（元）', '中标金额(元)', '中标金额'); // 75列新增：中标金额
+    const iWinner = C('中标人', '中标单位', '成交供应商');           // 75列新增：中标人
+    const iCategory = C('项目类别', '采购类别');                     // 项目类别 → 自动选费率类型
     const dealLabel = head.indexOf('确定成交时间') >= 0 ? '确定成交时间' : '确定成交供应商时间';
     const isNewFormat = iPubEnd >= 0 && iPubState >= 0;
-    // “文件编制”：阶段为「招标公告与文件」的标段，日期统一按今天
-    const todayObj = { y: '2026', m: '12', d: String(todayDay).padStart(2, '0'), day: todayDay };
+    // “文件编制”：阶段为「招标公告与文件」的标段，日期统一按今天（跟随系统时钟）
     const todayIdx = dayIdx(todayObj);
 
     const P = {};
@@ -186,7 +302,7 @@
           tel: (iTel >= 0 ? r[iTel] : '') || ''          // 采购负责人联系方式
         };
       }
-      P[code].lots.push({
+      const lot = {
         n: (iName >= 0 ? r[iName] : '') || '',
         c: (iCode >= 0 ? r[iCode] : '') || '',
         d: '',
@@ -195,7 +311,8 @@
         submit: (iSubmit >= 0 ? r[iSubmit] : '') || '', // 递交家数
         buyEnd: (iBuyEnd >= 0 ? r[iBuyEnd] : '') || '', // 购买/下载结束时间（含时分）
         bidEnd: (iBidEnd >= 0 ? r[iBidEnd] : '') || ''  // 投标截止时间（含时分）
-      });
+      };
+      P[code].lots.push(lot);
 
       const send = (iSend >= 0 ? r[iSend] : '') || '';
       const deal = (iDeal >= 0 ? r[iDeal] : '') || '';
@@ -205,13 +322,17 @@
       const dealHasTime = hasTime(deal);
 
       // 优先级：文件编制(阶段=招标公告与文件) > 已完成 > 待发送 > 公示到期 > 开标
+      let eventKind = null;
       if (stage === '招标公告与文件') {
+        eventKind = '文件编制';
         put('文件编制', todayObj, code, { meta: ['当前阶段', '招标公告与文件'] });
       } else if (sendHasTime) {
         // 通知书已发送（新：状态=1 且发送时间有值；旧：发送时间为具体时间）
+        eventKind = '已完成';
         put('已完成', dayOf(send), code, { time: minuteOf(send) || send });
       } else if (dealHasTime) {
         // 待发送：已确定成交但通知书尚无具体发送时间
+        eventKind = '中标通知书待发送';
         put('中标通知书待发送', dayOf(deal), code, {
           meta: [dealLabel, minuteOf(deal) || deal],
           warn: '中标通知书：未发送（平台“待发送”）'
@@ -235,6 +356,16 @@
             put('开标', clarDay, code, {});
           }
         }
+      }
+      // 待发送/已完成卡片：按 73 中标金额 + 74 中标人 给出建议代理费
+      if (eventKind === '中标通知书待发送' || eventKind === '已完成') {
+        const award = buildAwardInfo(
+          iAmount >= 0 ? r[iAmount] : '',
+          iWinner >= 0 ? r[iWinner] : '',
+          iCategory >= 0 ? r[iCategory] : '',
+          feeConfig
+        );
+        if (award) lot.award = award;
       }
     });
 
@@ -328,5 +459,9 @@
     return out;
   }
 
-  global.CSVParser = { csvToData, parseCSV, parseCSVLine, dayOf, minuteOf, hasTime, normalizeRows, findHeaderRow, planToEvalRecords };
+  global.CSVParser = {
+    csvToData, parseCSV, parseCSVLine, dayOf, minuteOf, hasTime,
+    normalizeRows, findHeaderRow, planToEvalRecords,
+    normalizeFeeConfig, calcTieredFee, buildAwardInfo
+  };
 })(window);

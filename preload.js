@@ -67,6 +67,12 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   setSourceConfig: (cfg) => ipcRenderer.invoke('set-source-config', cfg),
   pickCsvFile: () => ipcRenderer.invoke('pick-csv-file'),
   testSource: (which) => ipcRenderer.invoke('test-source', which),
+  // 网络代理配置（设置窗口可编辑，保存后立即生效）
+  getProxyConfig: () => ipcRenderer.invoke('get-proxy-config'),
+  setProxyConfig: (cfg) => ipcRenderer.invoke('set-proxy-config', cfg),
+  // 代理费计算配置（设置窗口可编辑，保存后主窗口重新计算）
+  getFeeConfig: () => ipcRenderer.invoke('get-fee-config'),
+  setFeeConfig: (cfg) => ipcRenderer.invoke('set-fee-config', cfg),
 
   /* ---------- 台账自动上报 ---------- */
   getReportStatus: () => ipcRenderer.invoke('get-report-status'),

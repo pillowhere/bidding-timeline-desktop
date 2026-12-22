@@ -1,0 +1,101 @@
+{
+  "enabled": true,
+  "typeMode": "auto",
+  "fixedType": "物资费率",
+  "discountThreshold": 10000000,
+  "highDiscount": 0.7,
+  "lowDiscount": 0.6,
+  "minFee": 0,
+  "types": {
+    "工程费率": [
+      {
+        "limit": 1000000,
+        "rate": 1
+      },
+      {
+        "limit": 5000000,
+        "rate": 0.7
+      },
+      {
+        "limit": 10000000,
+        "rate": 0.55
+      },
+      {
+        "limit": 50000000,
+        "rate": 0.35
+      },
+      {
+        "limit": 100000000,
+        "rate": 0.2
+      },
+      {
+        "limit": 1000000000,
+        "rate": 0.05
+      },
+      {
+        "limit": "inf",
+        "rate": 0.05
+      }
+    ],
+    "物资费率": [
+      {
+        "limit": 1000000,
+        "rate": 1.5
+      },
+      {
+        "limit": 5000000,
+        "rate": 1.1
+      },
+      {
+        "limit": 10000000,
+        "rate": 0.8
+      },
+      {
+        "limit": 50000000,
+        "rate": 0.5
+      },
+      {
+        "limit": 100000000,
+        "rate": 0.25
+      },
+      {
+        "limit": 1000000000,
+        "rate": 0.05
+      },
+      {
+        "limit": "inf",
+        "rate": 0.05
+      }
+    ],
+    "服务费率": [
+      {
+        "limit": 1000000,
+        "rate": 1.5
+      },
+      {
+        "limit": 5000000,
+        "rate": 0.8
+      },
+      {
+        "limit": 10000000,
+        "rate": 0.45
+      },
+      {
+        "limit": 50000000,
+        "rate": 0.25
+      },
+      {
+        "limit": 100000000,
+        "rate": 0.1
+      },
+      {
+        "limit": 1000000000,
+        "rate": 0.05
+      },
+      {
+        "limit": "inf",
+        "rate": 0.05
+      }
+    ]
+  }
+}

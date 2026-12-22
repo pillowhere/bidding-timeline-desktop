@@ -15,6 +15,12 @@ const nodemailer = require('nodemailer');
 // 在线更新：electron-updater（GitHub Releases）。在无更新源/开发环境下全部降级为 no-op，不影响主功能。
 const { autoUpdater } = require('electron-updater');
 
+/* ---------- 网络代理 ----------
+ * 以用户在设置窗口填写的代理为准（默认 10.22.138.21:8080），
+ * 启动时应用到本进程及子进程环境变量；保存新值即时生效，不改动宿主。
+ * proxyFix 定义见下方常量/函数就绪之后（避免 const 暂时性死区）。
+ */
+
 // dev 模式开启远程调试端口，便于用 CDP 验证渲染（不影响正常启动）
 const devMode = process.argv.includes('--dev');
 if (devMode) app.commandLine.appendSwitch('remote-debugging-port', '9333');
@@ -41,7 +47,7 @@ function bootstrapRuntimeDirs() {
   };
   // 数据种子：仅复制配置类文件（保留用户已有文件）。
   // 内置开评标数据（ledger.csv / evaluation.json）不再随包分发，避免夹带任何预置数据。
-  ['source-config.json', 'window-config.json', 'mail-config.json'].forEach((f) => {
+  ['source-config.json', 'window-config.json', 'mail-config.json', 'proxy-config.json', 'fee-config.json'].forEach((f) => {
     copyIfMissing(path.join(__dirname, 'data', f), path.join(RUNTIME_DATA, f));
   });
   // 脚本种子：每次启动覆盖，保证与 exe 内版本一致
@@ -73,6 +79,93 @@ const UPDATE_CONFIG_PATH = path.join(RUNTIME_DATA, 'update-config.json'); // 在
 const MAIL_CONFIG_PATH = path.join(RUNTIME_DATA, 'mail-config.json');    // 台账自动上报的邮件配置（凭证随包）
 const REPORT_SNAPSHOT_PATH = path.join(RUNTIME_DATA, '.report-snapshot.json'); // 上次上报的内容指纹（去重）
 const REPORT_LOG_PATH = path.join(USER_DATA_DIR, 'report.log');         // 上报日志（成功/跳过/失败）
+const PROXY_CONFIG_PATH = path.join(RUNTIME_DATA, 'proxy-config.json'); // 网络代理配置（设置窗口可编辑）
+const DEFAULT_PROXY_URL = 'http://10.22.138.21:8080';                  // 默认代理：单位内网代理
+const FEE_CONFIG_PATH = path.join(RUNTIME_DATA, 'fee-config.json');    // 代理费计算配置（设置窗口可编辑）
+
+/* ---------- 网络代理配置读写 ----------
+ * { enabled: boolean, url: string }
+ * 用户在设置窗口填写，保存到 proxy-config.json。保存后立即生效，无需重启。
+ */
+function loadProxyConfig() {
+  try {
+    const o = JSON.parse(fs.readFileSync(PROXY_CONFIG_PATH, 'utf8'));
+    return {
+      enabled: o.enabled !== false,
+      url: String(o.url || '')
+    };
+  } catch (e) {
+    // 首次运行无配置：默认启用内网代理
+    return { enabled: true, url: DEFAULT_PROXY_URL };
+  }
+}
+function saveProxyConfig(cfg) {
+  const o = { enabled: cfg.enabled !== false, url: String(cfg.url || '').trim() };
+  try { fs.mkdirSync(RUNTIME_DATA, { recursive: true }); } catch (e) {}
+  fs.writeFileSync(PROXY_CONFIG_PATH, JSON.stringify(o, null, 2), 'utf8');
+  applyProxyToEnv(o); // 立即生效，让后续抓取子进程用上新代理
+  return o;
+}
+// 把代理配置应用到当前进程环境变量（子进程继承），抓取脚本据此走代理
+function applyProxyToEnv(cfg) {
+  const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'];
+  if (cfg && cfg.enabled && cfg.url) {
+    let u = String(cfg.url).trim();
+    if (u && !/^https?:\/\//i.test(u)) u = 'http://' + u;
+    keys.forEach((k) => { process.env[k] = u; });
+    return u;
+  }
+  keys.forEach((k) => { delete process.env[k]; });
+  return '';
+}
+// 启动时按用户配置应用代理；设置窗口保存新值会即时生效（不依赖这个 Promise）。
+// 不再自动探测失效的注入代理——以用户在设置里填的为准，简单可靠。
+const proxyFix = (async () => {
+  const cfg = loadProxyConfig();
+  const applied = applyProxyToEnv(cfg);
+  return { proxy: applied, changed: !!applied };
+})();
+
+/* ---------- 代理费计算配置 ----------
+ * 差额定率累进法：费率表 / 分段折扣阈值与折扣 / 最低收费均可在设置窗口编辑。
+ * typeMode='auto' 时按 CSV「项目类别」自动选费率类型；也可固定某一种。
+ */
+function loadFeeConfig() {
+  try {
+    const o = JSON.parse(fs.readFileSync(FEE_CONFIG_PATH, 'utf8'));
+    return {
+      enabled: o.enabled !== false,
+      typeMode: o.typeMode === 'fixed' ? 'fixed' : 'auto',
+      fixedType: ['工程费率', '物资费率', '服务费率'].includes(o.fixedType) ? o.fixedType : '物资费率',
+      discountThreshold: Number(o.discountThreshold) > 0 ? Number(o.discountThreshold) : 10000000,
+      highDiscount: Number(o.highDiscount) > 0 ? Number(o.highDiscount) : 0.7,
+      lowDiscount: Number(o.lowDiscount) > 0 ? Number(o.lowDiscount) : 0.6,
+      minFee: Number.isFinite(Number(o.minFee)) ? Number(o.minFee) : 0,
+      types: (o.types && typeof o.types === 'object') ? o.types : null
+    };
+  } catch (e) {
+    return {
+      enabled: true, typeMode: 'auto', fixedType: '物资费率',
+      discountThreshold: 10000000, highDiscount: 0.7, lowDiscount: 0.6,
+      minFee: 0, types: null
+    };
+  }
+}
+function saveFeeConfig(cfg) {
+  const o = {
+    enabled: cfg.enabled !== false,
+    typeMode: cfg.typeMode === 'fixed' ? 'fixed' : 'auto',
+    fixedType: ['工程费率', '物资费率', '服务费率'].includes(cfg.fixedType) ? cfg.fixedType : '物资费率',
+    discountThreshold: Number(cfg.discountThreshold) > 0 ? Number(cfg.discountThreshold) : 10000000,
+    highDiscount: Number(cfg.highDiscount) > 0 ? Number(cfg.highDiscount) : 0.7,
+    lowDiscount: Number(cfg.lowDiscount) > 0 ? Number(cfg.lowDiscount) : 0.6,
+    minFee: Number.isFinite(Number(cfg.minFee)) ? Number(cfg.minFee) : 6000,
+    types: (cfg.types && typeof cfg.types === 'object') ? cfg.types : (loadFeeConfig().types || {})
+  };
+  try { fs.mkdirSync(RUNTIME_DATA, { recursive: true }); } catch (e) {}
+  fs.writeFileSync(FEE_CONFIG_PATH, JSON.stringify(o, null, 2), 'utf8');
+  return o;
+}
 
 /* ---------- 台账数据来源配置 ----------
  * { mode: 'local' | 'url', localPath: string, url: string, cachePath: string }
@@ -479,16 +572,31 @@ function resolveTdocSkillDir() {
         }
       }
     }
+    // 插件缓存目录：~/.workbuddy/plugins/cache/workbuddy-builtin/tencent-docs-plugin/<版本>/skills/tencent-docs
+    const home = process.env.USERPROFILE || process.env.HOME || '';
+    const cacheBase = path.join(home, '.workbuddy', 'plugins', 'cache', 'workbuddy-builtin', 'tencent-docs-plugin');
+    if (home && fs.existsSync(cacheBase)) {
+      for (const ver of fs.readdirSync(cacheBase)) {
+        const d = path.join(cacheBase, ver, 'skills', 'tencent-docs');
+        if (fs.existsSync(path.join(d, 'tencentdocs.py'))) return d;
+      }
+    }
   } catch (e) {}
   return '';
 }
 
-function fetchDocSheet(url, fileId, outPath) {
+async function fetchDocSheet(url, fileId, outPath) {
+  await proxyFix; // 等代理修正完成，确保子进程继承可用的代理
   const cachePath = outPath || CSV_CACHE_PATH;
   return new Promise((resolve) => {
     let done = false;
     const py = process.env.PYTHON || 'python';
     const childEnv = { ...process.env };
+    // tencentdocs.py 走的是宿主本机 MCP 网关（127.0.0.1:<port>/mcp），
+    // 本地回环地址绝不能进代理隧道，否则报 502 Tunnel connection failed。
+    const noProxy = [childEnv.NO_PROXY || childEnv.no_proxy || '', '127.0.0.1', 'localhost', '::1']
+      .join(',').split(',').map((s) => s.trim()).filter(Boolean);
+    childEnv.NO_PROXY = childEnv.no_proxy = Array.from(new Set(noProxy)).join(',');
     const skillDir = resolveTdocSkillDir();
     if (skillDir) childEnv.TDOC_SKILL_DIR = skillDir;
     const child = spawn(py, [FETCH_SHEET_SCRIPT, fileId, cachePath], {
@@ -504,7 +612,14 @@ function fetchDocSheet(url, fileId, outPath) {
     child.on('close', (code) => {
       if (done) return;
       done = true; clearTimeout(timer);
-      if (code !== 0) return resolve({ ok: false, error: (err || out || ('exit ' + code)).slice(0, 300), path: url });
+      if (code !== 0) {
+        // 只取 traceback 最后一行有效错误，避免把整段堆栈截断后展示、看不到真正原因
+        const raw = err || out || ('exit ' + code);
+        const lines = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        const last = lines.length ? lines[lines.length - 1] : raw;
+        const clean = last.replace(/^RuntimeError:\s*/i, '').replace(/^ERROR:\s*/i, '');
+        return resolve({ ok: false, error: clean.slice(0, 300), path: url });
+      }
       try {
         const text = fs.readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, '');
         resolve({ ok: true, text, path: cachePath, source: 'doc:' + url });
@@ -649,9 +764,15 @@ function maybeAutoReport(r) {
 async function resolveCsvText(which) {
   const cfg = loadSourceConfig();
   const isEval = which === 'eval';
-  const mode = isEval ? cfg.evalMode : cfg.mode;
-  const localPath = isEval ? cfg.evalLocalPath : cfg.localPath;
-  const url = isEval ? cfg.evalUrl : cfg.url;
+  let mode = isEval ? cfg.evalMode : cfg.mode;
+  let localPath = isEval ? cfg.evalLocalPath : cfg.localPath;
+  let url = isEval ? cfg.evalUrl : cfg.url;
+  // 容错：本地文件框被误填成 URL（如腾讯文档链接）时，自动按网络源处理，
+  // 避免 fs.readFileSync 把 URL 当相对路径读导致 ENOENT。
+  if (mode === 'local' && /^https?:\/\//i.test(String(localPath || ''))) {
+    url = localPath;
+    mode = 'url';
+  }
   // 评标源为空（未配置）时返回 not-configured，渲染层回退原 evaluation.json 链路
   if (isEval && !localPath && !url) return { ok: false, notConfigured: true, source: 'eval:none' };
   if (mode === 'url' && url) {
@@ -699,6 +820,12 @@ ipcMain.handle('read-csv', async () => {
 // 数据源配置：设置窗口读写
 ipcMain.handle('get-source-config', () => loadSourceConfig());
 ipcMain.handle('set-source-config', (evt, cfg) => saveSourceConfig(cfg));
+// 网络代理配置：设置窗口读写（保存后立即生效）
+ipcMain.handle('get-proxy-config', () => loadProxyConfig());
+ipcMain.handle('set-proxy-config', (evt, cfg) => saveProxyConfig(cfg));
+// 代理费计算配置：设置窗口读写
+ipcMain.handle('get-fee-config', () => loadFeeConfig());
+ipcMain.handle('set-fee-config', (evt, cfg) => saveFeeConfig(cfg));
 // 选择本地 CSV 文件（系统文件对话框）
 ipcMain.handle('pick-csv-file', async () => {
   const parent = settingsWin && !settingsWin.isDestroyed() ? settingsWin : (win && !win.isDestroyed() ? win : null);

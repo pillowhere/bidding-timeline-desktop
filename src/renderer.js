@@ -5,7 +5,12 @@
 (function () {
   'use strict';
 
-  const TODAY = 19; // 今天锚点（与数据快照一致；如需自动，可改 new Date().getDate()）
+  // 今天锚点：始终跟随系统当前日期（含完整年月日，跨月/跨年正确）。
+  // 不再硬编码为数据快照的 19 号；每次读取都取一次系统时钟。
+  function getToday() {
+    const n = new Date();
+    return { y: n.getFullYear(), m: n.getMonth() + 1, d: n.getDate() };
+  }
   const MID_GAP = 20, NEAR_GAP = 28;
   const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 
@@ -18,6 +23,11 @@
   const DAY_MS = 86400000;
   function idxFromYMD(y, m, d) {
     return Math.round((new Date(y, m - 1, d) - BASE) / DAY_MS);
+  }
+  // 今天的日期序号（基于系统时钟，每次调用都重新取当天，跨零点自动跟随）
+  function getTodayIdx() {
+    const t = getToday();
+    return idxFromYMD(t.y, t.m, t.d);
   }
   function ymdFromIdx(idx) {
     const dt = new Date(BASE.getTime() + idx * DAY_MS);
@@ -131,6 +141,11 @@
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
       .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function fmtMoney(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return '—';
+    return v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   /* 文字过长时从尾部显示：用「…」+ 末尾字符替代默认的头部截断，便于看到关键后缀。
@@ -263,6 +278,8 @@
     const base = STAGE_CHAIN.indexOf(baseKind);
     if (base < 0) return baseKind; // 未知 kind 不参与推进
     const off = cardStageOffset.get(cardStageKey(idx, baseKind)) || 0;
+    // 「开标」点一次即消失：若本次推进的起点/终点是开标，直接判定为消失
+    if (baseKind === '开标' && off >= 1) return null;
     const at = base + off;
     return at >= STAGE_CHAIN.length ? null : STAGE_CHAIN[at];
   }
@@ -645,7 +662,7 @@
       const idx = idxFromYMD(Number(ev.y), Number(ev.m), Number(ev.d));
       return Object.assign({}, ev, { idx });
     }).filter((e) => !isNaN(e.idx));
-    const todayIdx = idxFromYMD(2026, 12, TODAY);
+    const todayIdx = getTodayIdx();
     const allIdx = evs.map((e) => e.idx).concat([todayIdx]);
     const minIdx = Math.min.apply(null, allIdx), maxIdx = Math.max.apply(null, allIdx);
     const start = minIdx - LEAD_DAYS, end = maxIdx + TAIL_DAYS;
@@ -737,6 +754,8 @@
           </div>`;
         }
         const isDone = card.kind === '已完成';
+        // 待发送 / 已完成 卡片：展示 75 列新增的中标人 + 建议代理费
+        const showAward = card.kind === '中标通知书待发送' || card.kind === '已完成';
         // 同一标签（卡片）内负责人重复时，负责人和电话都只保留最后一个项目显示，不做额外标记，按原顺序排列
         const ownerOf = (pk) => String((P[pk] || {}).owner || '').trim();
         const owners = card.projects.map(ownerOf);
@@ -764,6 +783,21 @@
               ? `<span class="copy-item" data-copy="${esc(tel)}">电话：<b>${esc(tel)}</b></span>` : '';
             if (ownerHtml || telHtml) contactHtml = `<div class="contact-line">${ownerHtml}${telHtml}</div>`;
           }
+          // 中标人 + 建议代理费：只对 待发送 / 已完成 卡片显示
+          let awardHtml = '';
+          if (showAward && proj.lots && proj.lots.length) {
+            const rows = [];
+            proj.lots.forEach((l) => {
+              if (!l.award || !Array.isArray(l.award.awards)) return;
+              l.award.awards.forEach((a) => {
+                const name = String(a.name || '').trim();
+                const fee = Number(a.fee);
+                if (!name && !Number.isFinite(fee)) return;
+                rows.push(`<div class="award-row"><span class="award-name copy-item" data-copy="${esc(name)}" title="点击复制中标人">中标人：<b>${esc(name || '—')}</b></span><span class="award-base" title="代理费按该中标金额计算">中标金额：<b>¥${fmtMoney(a.amount)}</b></span><span class="award-fee copy-item" data-copy="${esc(fmtMoney(fee))}" title="点击复制代理费金额">建议代理费：<b>¥${fmtMoney(fee)}</b></span></div>`);
+              });
+            });
+            if (rows.length) awardHtml = `<div class="award-block">${rows.join('')}</div>`;
+          }
           const warn = projectWarnInfo(proj);
           // 悬浮层从「项目名」移到「标段数字」：项目名不再挂 data-full；
           // 标段数字不足时变红，悬浮显示该项目所有不足标段清单。
@@ -775,7 +809,7 @@
           const subMax = submitMax(proj);
           const lotNum = showSubmit ? subMax : lotCount;
           const lotHint = showSubmit ? '递交家数 ' + subMax + ' · 点击查看标段数' : lotCount + '个标段 · 点击看递交家数';
-          return `<div class="proj-block"><div class="proj-line"><span class="proj-name copy-item" data-copy="${esc(fullName)}" data-shown="${esc(shownName)}">${shownName}</span><span class="${lotCls}" data-toggle-submit data-lots="${lotCount}" data-submit="${subMax}" title="${esc(lotHint)}"${lotAttr}>${lotNum}</span></div>${contactHtml}</div>`;
+          return `<div class="proj-block"><div class="proj-line"><span class="proj-name copy-item" data-copy="${esc(fullName)}" data-shown="${esc(shownName)}">${shownName}</span><span class="${lotCls}" data-toggle-submit data-lots="${lotCount}" data-submit="${subMax}" title="${esc(lotHint)}"${lotAttr}>${lotNum}</span></div>${contactHtml}${awardHtml}</div>`;
         }).join('');
         return `<div class="card-wrap" data-kind="${displayKind}">
           <button class="card" aria-expanded="false">
@@ -1019,7 +1053,7 @@
    * 是否显示负责人：当卡片内涉及多个不同负责人时显示，只有一个则不显示。
    */
   function evalToEvents() {
-    const todayIdx = idxFromYMD(2026, 12, TODAY);
+    const todayIdx = getTodayIdx();
     const byDay = Object.create(null);
     evalRecords.forEach((r) => {
       const idx = evalDateIdx(r.evalDate);
@@ -1049,11 +1083,13 @@
   }
 
   /* ---------- 数据加载 ---------- */
-  async function loadData() {
+  async function loadData(silent) {
     try {
       const res = await window.desktopAPI.readCsv();
       if (!res || !res.ok) throw new Error(res && res.error || '读取失败');
-      const parsed = CSVParser.csvToData(res.text, TODAY);
+      let feeCfg = null;
+      try { if (window.desktopAPI.getFeeConfig) feeCfg = await window.desktopAPI.getFeeConfig(); } catch (e) {}
+      const parsed = CSVParser.csvToData(res.text, getToday(), feeCfg);
       P = parsed.P;
       events = parsed.events.slice();
       // 追加评标事件：优先用「评标源」（本地CSV/腾讯文档，按表头解析），未配置则回退原 evaluation.json
@@ -1077,9 +1113,9 @@
       } catch (e2) { /* 评标数据源缺失时不影响主时间轴 */ }
       render();
       updateEvalOwnerVal();
-      toast('CSV 与评标数据已重新载入');
+      if (!silent) toast('CSV 与评标数据已重新载入');
     } catch (err) {
-      toast('CSV 读取失败');
+      if (!silent) toast('CSV 读取失败');
     }
   }
 
@@ -1682,4 +1718,15 @@
   applyHideControls(loadHideControls());
   updateLinkArcVal();
   loadData();
+
+  // 跨零点自动跟随「今天」：每分钟检查系统日期是否变化。
+  // 桌面悬浮窗可能常驻多日，日期变化后静默重载数据，让今天标签/锚点/评标过滤都跟随新的一天。
+  let lastDayKey = (function () { const t = getToday(); return `${t.y}-${t.m}-${t.d}`; })();
+  setInterval(() => {
+    const t = getToday();
+    const key = `${t.y}-${t.m}-${t.d}`;
+    if (key === lastDayKey) return;
+    lastDayKey = key;
+    loadData(true);
+  }, 60 * 1000);
 })();

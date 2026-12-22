@@ -151,6 +151,10 @@
   }
   .src-status.ok { color: var(--done); border-color: #bbf7d0; background: #f0fdf4; }
   .src-status.err { color: var(--send); border-color: #fecaca; background: #fef2f2; }
+  /* 代理费费率表 */
+  .fee-rate-input { width: 100%; min-width: 72px; font-family: var(--font); font-size: 11px; padding: 5px 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; text-align: right; }
+  .fee-rate-input:focus { outline: none; border-color: var(--accent); }
+  .fee-rate-input.limit { text-align: left; }
 
   /* 台账格式说明 */
   .fmt-guide { margin-bottom: 14px; }
@@ -407,6 +411,67 @@
       </div>
     </div>
 
+    <!-- 代理费计算 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 6H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>代理费计算</h2>
+      <div class="card-body">
+        <p class="hint">差额定率累进法。默认按「项目类别」自动选费率（服务类→服务费率、物资类→物资费率、工程类→工程费率）；折扣按金额分段：≥ 分界金额用高折扣，低于分界金额用低折扣。默认分界 1000 万、0.7 / 0.6，最低收费 0 元。</p>
+        <div class="row">
+          <div class="label"><b>启用建议代理费</b><span>关闭后待发送 / 已完成卡片不再显示中标人和费用</span></div>
+          <button class="toggle" id="feeEnabledToggle"></button>
+        </div>
+        <div class="row">
+          <div class="label"><b>费率类型</b><span>自动按项目类别识别，或固定使用某一种</span></div>
+          <div class="seg" id="feeTypeModeSeg"><button data-mode="auto">自动</button><button data-mode="fixed">固定</button></div>
+        </div>
+        <div class="src-field">
+          <label>固定类型</label>
+          <select id="feeFixedType"><option>工程费率</option><option>物资费率</option><option>服务费率</option></select>
+        </div>
+        <div class="src-field"><label>分界金额</label><input type="number" id="feeThreshold" step="100000" min="0"><span class="unit">元（≥ 此值用高折扣）</span></div>
+        <div class="src-field"><label>高折扣</label><input type="number" id="feeHighDiscount" step="0.05" min="0.01" max="1"></div>
+        <div class="src-field"><label>低折扣</label><input type="number" id="feeLowDiscount" step="0.05" min="0.01" max="1"></div>
+        <div class="src-field"><label>最低收费</label><input type="number" id="feeMinFee" step="100" min="0"><span class="unit">元</span></div>
+        <div class="btnrow" style="margin:8px 0 6px">
+          <button class="mini-btn" id="feeExportBtn">↓ 导出 CSV 模板</button>
+          <button class="mini-btn" id="feeImportBtn">↑ 导入 CSV</button>
+          <input type="file" id="feeImportFile" accept=".csv,text/csv" hidden>
+        </div>
+        <div class="tblwrap">
+          <table class="tbl" id="feeRateTbl">
+            <thead><tr><th>上限金额（元，inf=无上限）</th><th class="num">工程 %</th><th class="num">物资 %</th><th class="num">服务 %</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="src-status" id="feeStatus">当前计算设置：加载中…</div>
+        <div class="actions">
+          <button class="btn primary" id="feeApplyBtn">保存计算设置</button>
+          <button class="btn ghost" id="feeResetBtn">恢复默认</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 网络代理 -->
+    <div class="card">
+      <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>网络代理</h2>
+      <div class="card-body">
+        <p class="hint">腾讯文档等网络数据源经由该代理访问。默认使用单位内网代理；换网络环境时可自行修改，保存后立即生效。</p>
+        <div class="row" style="margin-bottom:10px">
+          <div class="label"><b>启用代理</b><span>关闭则网络请求直连（腾讯文档可能无法访问）</span></div>
+          <button class="toggle" id="proxyEnabledToggle"></button>
+        </div>
+        <div class="src-field">
+          <label>地址</label>
+          <input type="text" id="proxyUrlInput" placeholder="http://10.22.138.21:8080">
+        </div>
+        <div class="src-status" id="proxyStatus">当前代理：加载中…</div>
+        <div class="actions">
+          <button class="btn primary" id="proxyApplyBtn">保存代理</button>
+          <button class="btn ghost" id="proxyResetBtn">恢复默认 10.22.138.21:8080</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 在线更新 -->
     <div class="card">
       <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>在线更新</h2>
@@ -455,6 +520,7 @@
   </div>
 
   <div class="toast" id="toast"></div>
+  <script src="csvParser.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

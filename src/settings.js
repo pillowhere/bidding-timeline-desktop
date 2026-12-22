@@ -186,10 +186,24 @@
   let allOwners = new Set();
 
   async function loadEvalOwners() {
+    allOwners.clear(); // 每次重新读取，避免残留旧负责人
     try {
-      const r = await window.desktopAPI.readEvaluation();
-      if (r && r.ok && r.data && Array.isArray(r.data.records)) {
-        r.data.records.forEach((rec) => {
+      let records = null;
+      // 与主窗口一致：优先读「评标源」（本地CSV/腾讯文档），按表头解析；未配置再回退 evaluation.json
+      try {
+        if (window.desktopAPI.readEvalSource) {
+          const es = await window.desktopAPI.readEvalSource();
+          if (es && es.ok && es.text && window.CSVParser) {
+            records = window.CSVParser.planToEvalRecords(es.text);
+          }
+        }
+      } catch (e) {}
+      if (!records) {
+        const r = await window.desktopAPI.readEvaluation();
+        if (r && r.ok && r.data && Array.isArray(r.data.records)) records = r.data.records;
+      }
+      if (records && Array.isArray(records)) {
+        records.forEach((rec) => {
           const o = String(rec.owner || '').trim();
           if (o) allOwners.add(o);
         });
@@ -404,7 +418,7 @@
   });
 
   document.getElementById('refreshBtn').addEventListener('click', () => {
-    window.desktopAPI.reloadMain(); toast('正在重新载入数据…');
+    window.desktopAPI.reloadMain(); loadEvalOwners(); toast('正在重新载入数据…');
   });
   document.getElementById('visibilityBtn').addEventListener('click', () => {
     // 主进程会广播 main-visibility-changed 回填文字；这里也即时翻转
@@ -546,6 +560,7 @@
       setStatus(evalStatus, describeEval(cfg), 'ok');
       toast('评标源已保存，正在重新载入…');
       window.desktopAPI.reloadMain();
+      loadEvalOwners();
     } catch (e) { setStatus(evalStatus, '保存失败：' + e.message, 'err'); }
   });
   document.getElementById('evalSourceTestBtn').addEventListener('click', async () => {
@@ -557,6 +572,7 @@
         const fmt = r.format ? ('识别格式：' + r.format.name + '（' + r.format.cols + ' 列） · ') : '';
         setStatus(evalStatus, '读取成功：' + fmt + r.lines + ' 行 · ' + (r.path || ''), 'ok');
         toast('评标源可用 · ' + (r.format ? r.format.name + ' · ' : '') + r.lines + ' 行');
+        loadEvalOwners();
       } else {
         setStatus(evalStatus, '读取失败：' + ((r && r.error) || '未知错误'), 'err');
         toast('评标源读取失败');
@@ -573,6 +589,7 @@
       setStatus(evalStatus, describeEval(cfg), 'ok');
       toast('评标源已清空（回退内置评标数据），正在重新载入…');
       window.desktopAPI.reloadMain();
+      loadEvalOwners();
     } catch (e) { setStatus(evalStatus, '清空失败：' + e.message, 'err'); }
   });
 
@@ -681,6 +698,262 @@
     try { await window.desktopAPI.quitAndInstall(); } catch (e) { toast('安装失败：' + e.message); }
   });
 
+  /* ---------- 代理费计算 ---------- */
+  const FEE_TYPES = ['工程费率', '物资费率', '服务费率'];
+  const DEFAULT_FEE_CFG = {
+    enabled: true,
+    typeMode: 'auto',
+    fixedType: '物资费率',
+    discountThreshold: 10000000,
+    highDiscount: 0.7,
+    lowDiscount: 0.6,
+    minFee: 0,
+    types: {
+      '工程费率': [
+        { limit: 1000000, rate: 1.00 }, { limit: 5000000, rate: 0.70 },
+        { limit: 10000000, rate: 0.55 }, { limit: 50000000, rate: 0.35 },
+        { limit: 100000000, rate: 0.20 }, { limit: 1000000000, rate: 0.05 },
+        { limit: 'inf', rate: 0.05 }
+      ],
+      '物资费率': [
+        { limit: 1000000, rate: 1.50 }, { limit: 5000000, rate: 1.10 },
+        { limit: 10000000, rate: 0.80 }, { limit: 50000000, rate: 0.50 },
+        { limit: 100000000, rate: 0.25 }, { limit: 1000000000, rate: 0.05 },
+        { limit: 'inf', rate: 0.05 }
+      ],
+      '服务费率': [
+        { limit: 1000000, rate: 1.50 }, { limit: 5000000, rate: 0.80 },
+        { limit: 10000000, rate: 0.45 }, { limit: 50000000, rate: 0.25 },
+        { limit: 100000000, rate: 0.10 }, { limit: 1000000000, rate: 0.05 },
+        { limit: 'inf', rate: 0.05 }
+      ]
+    }
+  };
+  const feeEnabledToggle = document.getElementById('feeEnabledToggle');
+  const feeTypeModeSeg = document.getElementById('feeTypeModeSeg');
+  const feeFixedType = document.getElementById('feeFixedType');
+  const feeThreshold = document.getElementById('feeThreshold');
+  const feeHighDiscount = document.getElementById('feeHighDiscount');
+  const feeLowDiscount = document.getElementById('feeLowDiscount');
+  const feeMinFee = document.getElementById('feeMinFee');
+  const feeRateTbl = document.getElementById('feeRateTbl');
+  const feeStatus = document.getElementById('feeStatus');
+  let feeCfg = JSON.parse(JSON.stringify(DEFAULT_FEE_CFG));
+
+  function describeFee(cfg) {
+    const mode = cfg.typeMode === 'fixed' ? ('固定 ' + cfg.fixedType) : '按项目类别自动';
+    const min = Number(cfg.minFee || 0).toLocaleString('zh-CN');
+    const threshold = Number(cfg.discountThreshold || 0).toLocaleString('zh-CN');
+    return cfg.enabled
+      ? ('当前计算：' + mode + ' · ≥' + threshold + ' 用 ' + cfg.highDiscount + ' 折 / 低于用 ' + cfg.lowDiscount + ' 折 · 最低 ¥' + min)
+      : '当前计算：已关闭（不显示建议代理费）';
+  }
+  function renderFeeRateTable() {
+    const tbody = feeRateTbl.querySelector('tbody');
+    tbody.innerHTML = '';
+    const base = feeCfg.types['工程费率'] || [];
+    base.forEach((row, i) => {
+      const tr = document.createElement('tr');
+      const td0 = document.createElement('td');
+      const limitInput = document.createElement('input');
+      limitInput.className = 'fee-rate-input limit';
+      limitInput.value = String(row.limit);
+      limitInput.dataset.i = String(i);
+      limitInput.dataset.field = 'limit';
+      limitInput.title = '填 inf 表示无上限';
+      td0.appendChild(limitInput); tr.appendChild(td0);
+      FEE_TYPES.forEach((type) => {
+        const td = document.createElement('td');
+        td.className = 'num';
+        const inp = document.createElement('input');
+        inp.className = 'fee-rate-input';
+        inp.type = 'number'; inp.step = '0.01'; inp.min = '0';
+        inp.value = String((feeCfg.types[type] && feeCfg.types[type][i] && feeCfg.types[type][i].rate) || 0);
+        inp.dataset.i = String(i); inp.dataset.type = type;
+        td.appendChild(inp); tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+  }
+  function renderFeeCfg() {
+    feeEnabledToggle.classList.toggle('on', !!feeCfg.enabled);
+    feeTypeModeSeg.querySelectorAll('button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === feeCfg.typeMode);
+    });
+    feeFixedType.value = feeCfg.fixedType;
+    feeFixedType.disabled = feeCfg.typeMode !== 'fixed';
+    feeThreshold.value = String(feeCfg.discountThreshold);
+    feeHighDiscount.value = String(feeCfg.highDiscount);
+    feeLowDiscount.value = String(feeCfg.lowDiscount);
+    feeMinFee.value = String(feeCfg.minFee);
+    renderFeeRateTable();
+    setStatus(feeStatus, describeFee(feeCfg), feeCfg.enabled ? 'ok' : '');
+  }
+  function collectFeeCfg() {
+    const cfg = {
+      enabled: feeEnabledToggle.classList.contains('on'),
+      typeMode: feeCfg.typeMode === 'fixed' ? 'fixed' : 'auto',
+      fixedType: feeFixedType.value,
+      discountThreshold: Number(feeThreshold.value) > 0 ? Number(feeThreshold.value) : 10000000,
+      highDiscount: Number(feeHighDiscount.value) > 0 ? Number(feeHighDiscount.value) : 0.7,
+      lowDiscount: Number(feeLowDiscount.value) > 0 ? Number(feeLowDiscount.value) : 0.6,
+      minFee: Number(feeMinFee.value) >= 0 ? Number(feeMinFee.value) : 0,
+      types: {}
+    };
+    FEE_TYPES.forEach((t) => { cfg.types[t] = []; });
+    feeRateTbl.querySelectorAll('tbody tr').forEach((tr) => {
+      const limitInput = tr.querySelector('input[data-field="limit"]');
+      const raw = String(limitInput.value || '').trim().toLowerCase();
+      const limit = raw === 'inf' ? 'inf' : Math.max(0, Number(raw.replace(/,/g, '')) || 0);
+      FEE_TYPES.forEach((t) => {
+        const inp = tr.querySelector('input[data-type="' + t + '"]');
+        cfg.types[t].push({ limit, rate: Math.max(0, Number(inp.value) || 0) });
+      });
+    });
+    return cfg;
+  }
+  function csvCell(v) {
+    const s = String(v == null ? '' : v);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function parseSimpleCsv(text) {
+    const s = String(text || '');
+    const rows = [];
+    let row = [], cur = '', inQ = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQ) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') { cur += '"'; i++; } else inQ = false;
+        } else cur += ch;
+      } else {
+        if (ch === '"') inQ = true;
+        else if (ch === ',') { row.push(cur); cur = ''; }
+        else if (ch === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+        else if (ch !== '\r') cur += ch;
+      }
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows.filter((r) => r.some((c) => String(c).trim()));
+  }
+  function exportFeeCsv() {
+    const rows = [['上限金额（元）', '工程费率(%)', '物资费率(%)', '服务费率(%)']];
+    feeRateTbl.querySelectorAll('tbody tr').forEach((tr) => {
+      const limit = tr.querySelector('input[data-field="limit"]').value.trim();
+      rows.push([limit].concat(FEE_TYPES.map((t) => tr.querySelector('input[data-type="' + t + '"]').value)));
+    });
+    const csv = '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = '代理费率表模板.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('费率表已导出为 CSV');
+  }
+  function importFeeCsvText(text) {
+    const rows = parseSimpleCsv(String(text || '').replace(/^\uFEFF/, ''));
+    const dataRows = rows.slice(1).filter((r) => r.some((c) => String(c).trim()));
+    if (!dataRows.length) throw new Error('CSV 没有数据行');
+    const trs = [...feeRateTbl.querySelectorAll('tbody tr')];
+    dataRows.forEach((r, i) => {
+      const tr = trs[i];
+      if (!tr) return;
+      tr.querySelector('input[data-field="limit"]').value = String(r[0] || '').trim();
+      FEE_TYPES.forEach((t, j) => {
+        const inp = tr.querySelector('input[data-type="' + t + '"]');
+        inp.value = String(Number(String(r[j + 1] || '').replace(/,/g, '')) || 0);
+      });
+    });
+    toast('已导入 ' + Math.min(dataRows.length, trs.length) + ' 档费率，请点「保存计算设置」');
+  }
+  document.getElementById('feeExportBtn').addEventListener('click', exportFeeCsv);
+  document.getElementById('feeImportBtn').addEventListener('click', () => document.getElementById('feeImportFile').click());
+  document.getElementById('feeImportFile').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { importFeeCsvText(reader.result); }
+      catch (err) { toast('导入失败：' + err.message); }
+      e.target.value = '';
+    };
+    reader.readAsText(f, 'UTF-8');
+  });
+  feeEnabledToggle.addEventListener('click', () => feeEnabledToggle.classList.toggle('on'));
+  feeTypeModeSeg.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    feeCfg.typeMode = b.dataset.mode === 'fixed' ? 'fixed' : 'auto';
+    renderFeeCfg();
+  });
+  async function loadFeeCfg() {
+    try {
+      const c = await window.desktopAPI.getFeeConfig();
+      if (c) {
+        feeCfg = Object.assign({}, DEFAULT_FEE_CFG, c, {
+          types: (c.types && Object.keys(c.types).length) ? c.types : JSON.parse(JSON.stringify(DEFAULT_FEE_CFG.types))
+        });
+      }
+    } catch (e) {}
+    renderFeeCfg();
+  }
+  document.getElementById('feeApplyBtn').addEventListener('click', async () => {
+    try {
+      const saved = await window.desktopAPI.setFeeConfig(collectFeeCfg());
+      feeCfg = saved || collectFeeCfg();
+      renderFeeCfg();
+      toast('代理费计算设置已保存，正在重新计算…');
+      notify();
+      window.desktopAPI.reloadMain();
+    } catch (e) { setStatus(feeStatus, '保存失败：' + e.message, 'err'); }
+  });
+  document.getElementById('feeResetBtn').addEventListener('click', async () => {
+    feeCfg = JSON.parse(JSON.stringify(DEFAULT_FEE_CFG));
+    try {
+      const saved = await window.desktopAPI.setFeeConfig(feeCfg);
+      feeCfg = saved || feeCfg;
+    } catch (e) {}
+    renderFeeCfg();
+    toast('已恢复默认计算设置');
+    notify();
+    window.desktopAPI.reloadMain();
+  });
+
+  /* ---------- 网络代理 ---------- */
+  const DEFAULT_PROXY_URL = 'http://10.22.138.21:8080';
+  const proxyEnabledToggle = document.getElementById('proxyEnabledToggle');
+  const proxyUrlInput = document.getElementById('proxyUrlInput');
+  const proxyStatus = document.getElementById('proxyStatus');
+  function describeProxy(cfg) {
+    if (!cfg.enabled) return '当前代理：已关闭（网络请求直连）';
+    return '当前代理：' + (cfg.url || '（未填写，直连）');
+  }
+  async function loadProxy() {
+    let cfg = { enabled: true, url: DEFAULT_PROXY_URL };
+    try { if (window.desktopAPI.getProxyConfig) cfg = await window.desktopAPI.getProxyConfig(); } catch (e) {}
+    proxyEnabledToggle.classList.toggle('on', !!cfg.enabled);
+    proxyUrlInput.value = cfg.url || '';
+    setStatus(proxyStatus, describeProxy(cfg), cfg.enabled ? 'ok' : '');
+  }
+  proxyEnabledToggle.addEventListener('click', () => proxyEnabledToggle.classList.toggle('on'));
+  document.getElementById('proxyApplyBtn').addEventListener('click', async () => {
+    const cfg = { enabled: proxyEnabledToggle.classList.contains('on'), url: proxyUrlInput.value.trim() };
+    try {
+      const saved = await window.desktopAPI.setProxyConfig(cfg);
+      setStatus(proxyStatus, describeProxy(saved), 'ok');
+      toast('代理已保存，立即生效');
+    } catch (e) { setStatus(proxyStatus, '保存失败：' + e.message, 'err'); }
+  });
+  document.getElementById('proxyResetBtn').addEventListener('click', async () => {
+    proxyEnabledToggle.classList.add('on');
+    proxyUrlInput.value = DEFAULT_PROXY_URL;
+    try {
+      const saved = await window.desktopAPI.setProxyConfig({ enabled: true, url: DEFAULT_PROXY_URL });
+      setStatus(proxyStatus, describeProxy(saved), 'ok');
+      toast('已恢复默认代理');
+    } catch (e) { setStatus(proxyStatus, '恢复失败：' + e.message, 'err'); }
+  });
+
   /* ---------- 初始化 ---------- */
   renderFilter();
   renderAxis();
@@ -692,5 +965,7 @@
   loadToggles();
   loadEvalOwners();
   loadSource();
+  loadFeeCfg();
+  loadProxy();
   loadUpdateCfg();
 })();

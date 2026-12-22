@@ -1,6 +1,6 @@
 {
   "name": "bidding-timeline-desktop",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "桌面悬浮时间轴",
   "main": "main.js",
   "scripts": {
