@@ -11,7 +11,7 @@
     "dist:portable": "electron-builder --win --x64 --portable",
     "release": "node scripts/release.js"
   },
-  "author": "WorkBuddy",
+  "author": "fufu",
   "license": "MIT",
   "build": {
     "appId": "com.workbuddy.biddingtimeline",
